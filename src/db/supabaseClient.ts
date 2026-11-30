@@ -531,6 +531,76 @@ export async function deleteStudentFromSupabase(id: string): Promise<void> {
   }
 }
 
+export async function clearAllStudentsInSupabase(): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+
+  const keysToGuard = [
+    PORTAL_STORAGE_KEYS.STUDENTS,
+    PORTAL_STORAGE_KEYS.ATTENDANCE,
+    PORTAL_STORAGE_KEYS.MONITORING,
+    PORTAL_STORAGE_KEYS.COMPLAINTS,
+    PORTAL_STORAGE_KEYS.MARKS,
+    PORTAL_STORAGE_KEYS.PARENT_MEETINGS,
+    PORTAL_STORAGE_KEYS.HEALTH,
+    PORTAL_STORAGE_KEYS.UNIFORM,
+    PORTAL_STORAGE_KEYS.OBSERVATIONS,
+  ];
+  keysToGuard.forEach(markPushStart);
+
+  try {
+    // Delete dependent student records first to avoid FK constraint blocks
+    const coreTables = [
+      'student_marks',
+      'attendance',
+      'daily_monitoring',
+      'complaints',
+      'parent_meetings',
+    ];
+    for (const tbl of coreTables) {
+      await client.from(tbl).delete().not('id', 'is', null);
+    }
+
+    const optionalTables = ['health_records', 'uniform_records', 'teacher_observations'];
+    for (const tbl of optionalTables) {
+      if (!missingOptionalTables.has(tbl)) {
+        const res = await client.from(tbl).delete().not('id', 'is', null);
+        if (isMissingTableError(res.error)) {
+          missingOptionalTables.add(tbl);
+        }
+      }
+    }
+
+    // Now delete all student rows
+    await client.from('students').delete().not('id', 'is', null);
+  } catch (e) {
+    console.warn('Failed clearing all students in Supabase:', e);
+  } finally {
+    keysToGuard.forEach(markPushEnd);
+  }
+}
+
+export async function clearAllPortalDataInSupabase(keepAdminEmail?: string): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+
+  await clearAllStudentsInSupabase();
+
+  markPushStart(PORTAL_STORAGE_KEYS.EXAMINATIONS);
+  markPushStart(PORTAL_STORAGE_KEYS.USERS);
+  try {
+    await client.from('examinations').delete().not('id', 'is', null);
+    if (keepAdminEmail) {
+      await client.from('profiles').delete().neq('email', keepAdminEmail.toLowerCase());
+    }
+  } catch (e) {
+    console.warn('Failed clearing portal data in Supabase:', e);
+  } finally {
+    markPushEnd(PORTAL_STORAGE_KEYS.EXAMINATIONS);
+    markPushEnd(PORTAL_STORAGE_KEYS.USERS);
+  }
+}
+
 // ==========================================
 // 4. ATTENDANCE SYNC
 // ==========================================

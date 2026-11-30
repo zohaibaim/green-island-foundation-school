@@ -154,15 +154,28 @@ export const Navbar: React.FC<NavbarProps> = ({
                     }}
                     className="w-full p-2.5 text-left hover:bg-emerald-50/60 flex items-center justify-between text-xs transition-colors"
                   >
-                    <div>
-                      <div className="font-semibold text-slate-900">
-                        {std.name}{' '}
-                        <span className="text-slate-400 font-normal">
-                          (Roll #{std.rollNo})
-                        </span>
-                      </div>
-                      <div className="text-slate-500 text-[11px]">
-                        {std.className} - {std.sectionName}
+                    <div className="flex items-center gap-2.5">
+                      {std.photoUrl ? (
+                        <img
+                          src={std.photoUrl}
+                          alt={std.name}
+                          className="w-7 h-9 rounded object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-7 h-9 rounded bg-emerald-700 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                          {std.name.charAt(0)}
+                        </div>
+                      )}
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          {std.name}{' '}
+                          <span className="text-slate-400 font-normal">
+                            (Roll #{std.rollNo})
+                          </span>
+                        </div>
+                        <div className="text-slate-500 text-[11px]">
+                          {std.className} - {std.sectionName}
+                        </div>
                       </div>
                     </div>
                     <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium">
@@ -342,9 +355,22 @@ export const Navbar: React.FC<NavbarProps> = ({
                   }}
                   className="w-full p-2 text-left hover:bg-emerald-50 flex items-center justify-between text-xs"
                 >
-                  <div>
-                    <div className="font-semibold text-slate-900">{std.name} (Roll #{std.rollNo})</div>
-                    <div className="text-[10px] text-slate-500">{std.className} - {std.sectionName}</div>
+                  <div className="flex items-center gap-2">
+                    {std.photoUrl ? (
+                      <img
+                        src={std.photoUrl}
+                        alt={std.name}
+                        className="w-7 h-9 rounded object-cover border border-slate-200 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-7 h-9 rounded bg-emerald-700 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                        {std.name.charAt(0)}
+                      </div>
+                    )}
+                    <div>
+                      <div className="font-semibold text-slate-900">{std.name} (Roll #{std.rollNo})</div>
+                      <div className="text-[10px] text-slate-500">{std.className} - {std.sectionName}</div>
+                    </div>
                   </div>
                   <span className="text-[10px] text-emerald-700 font-bold">Open →</span>
                 </button>

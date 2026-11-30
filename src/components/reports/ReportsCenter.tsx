@@ -102,6 +102,14 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
 
     if (selectedReportId === 1 && targetStudent) {
       // Individual Student Portfolio
+      if (targetStudent.photoUrl && targetStudent.photoUrl.startsWith('data:image/')) {
+        try {
+          const fmt = targetStudent.photoUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+          doc.addImage(targetStudent.photoUrl, fmt, pageWidth - 36, 32, 22, 27.5);
+        } catch {
+          // ignore if image format unsupported by jsPDF
+        }
+      }
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(15, 23, 42);
       doc.text(`Student: ${targetStudent.name} (Roll #${targetStudent.rollNo} • Adm: ${targetStudent.admissionNo})`, 14, 50);

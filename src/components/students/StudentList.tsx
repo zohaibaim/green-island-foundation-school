@@ -17,8 +17,10 @@ import {
   Trash2,
   Edit,
   Sparkles,
+  Camera,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { compressPassportPhoto } from '../../utils/imageUtils';
 
 interface StudentListProps {
   onSelectStudent: (studentId: string) => void;
@@ -61,9 +63,15 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
     parentContact: '',
     emergencyContact: '',
     address: 'Karachi',
+    photoUrl: '',
     medicalInfo: '',
     remarks: '',
   });
+  const [deleteTarget, setDeleteTarget] = useState<
+    { mode: 'single'; id: string; name: string } | { mode: 'all' } | null
+  >(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const alertsMap = useMemo(() => StorageService.computeAllStudentAlerts(), [students]);
 
@@ -81,7 +89,11 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
     if (target) {
       onSelectStudent(target.id);
     } else {
-      alert(`No student found with Roll #${quickRollNo} in ${selectedClass?.name || 'selected class'} Section ${quickSectionId}`);
+      setStatusNotice({
+        type: 'error',
+        text: `No student found with Roll #${quickRollNo} in ${selectedClass?.name || 'selected class'} Section ${quickSectionId}.`,
+      });
+      setTimeout(() => setStatusNotice(null), 4000);
     }
   };
 
@@ -152,20 +164,67 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
     const selClass = classes.find((c) => c.id === newStudentData.classId);
     const created = StorageService.addStudent({
       ...newStudentData,
+      photoUrl: newStudentData.photoUrl || undefined,
       className: selClass?.name || 'Class IX',
       sectionName: `Section ${newStudentData.sectionId}`,
       status: 'Active',
     });
     setStudents(StorageService.getStudents());
+    setNewStudentData((prev) => ({
+      ...prev,
+      name: '',
+      admissionNo: '',
+      rollNo: '',
+      fatherName: '',
+      parentContact: '',
+      photoUrl: '',
+      medicalInfo: '',
+      remarks: '',
+    }));
     setIsAddModalOpen(false);
     onSelectStudent(created.id);
   };
 
-  // Delete Student Handler (Admin)
+  const handleNewStudentPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressPassportPhoto(file);
+      setNewStudentData((prev) => ({ ...prev, photoUrl: compressed }));
+    } catch {
+      // ignore invalid file
+    }
+  };
+
+  // Delete Single Student (opens in-app confirmation modal)
   const handleDeleteStudent = (id: string, name: string) => {
-    if (confirm(`Are you sure you want to permanently delete student ${name}?`)) {
-      StorageService.deleteStudent(id);
-      setStudents(StorageService.getStudents());
+    setDeleteTarget({ mode: 'single', id, name });
+  };
+
+  const handleConfirmDeleteAction = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      if (deleteTarget.mode === 'single') {
+        StorageService.deleteStudent(deleteTarget.id);
+        setStudents(StorageService.getStudents());
+        setStatusNotice({
+          type: 'success',
+          text: `Student "${deleteTarget.name}" permanently deleted from portal and cloud.`,
+        });
+      } else {
+        await StorageService.deleteAllStudents();
+        setStudents(StorageService.getStudents());
+        setStatusNotice({
+          type: 'success',
+          text: 'All student profiles and related records have been permanently deleted.',
+        });
+      }
+      setTimeout(() => setStatusNotice(null), 4500);
+    } finally {
+      setIsDeleting(false);
+      setDeleteTarget(null);
     }
   };
 
@@ -252,6 +311,17 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
               <span>Export Excel ({filteredStudents.length})</span>
             </button>
 
+            {canManageUsers() && students.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDeleteTarget({ mode: 'all' })}
+                className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete All Students ({students.length})</span>
+              </button>
+            )}
+
             {canEditStudentDetails() && (
               <button
                 onClick={() => setIsAddModalOpen(true)}
@@ -263,6 +333,23 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
             )}
           </div>
         </div>
+
+        {statusNotice && (
+          <div
+            className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 ${
+              statusNotice.type === 'success'
+                ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border border-rose-200 text-rose-900'
+            }`}
+          >
+            {statusNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{statusNotice.text}</span>
+          </div>
+        )}
 
         {/* Filter Pills */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
@@ -348,9 +435,17 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
                     >
                       <td className="py-3 px-4">
                         <div className="flex items-center space-x-3">
-                          <div className="w-8 h-8 rounded-lg bg-emerald-700 text-white flex items-center justify-center font-bold text-xs uppercase shrink-0">
-                            {std.name.charAt(0)}
-                          </div>
+                          {std.photoUrl ? (
+                            <img
+                              src={std.photoUrl}
+                              alt={std.name}
+                              className="w-8 h-10 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                            />
+                          ) : (
+                            <div className="w-8 h-10 rounded-lg bg-emerald-700 text-white flex items-center justify-center font-bold text-xs uppercase shrink-0">
+                              {std.name.charAt(0)}
+                            </div>
+                          )}
                           <div>
                             <span className="font-bold text-slate-900 group-hover:text-emerald-700 transition-colors">
                               {std.name}
@@ -449,6 +544,48 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
             </div>
 
             <form onSubmit={handleCreateStudent} className="space-y-4 text-xs">
+              {/* Passport-Size Student Photo Picker */}
+              <div className="flex items-center gap-4 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="w-16 h-20 rounded-xl border-2 border-dashed border-slate-300 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                  {newStudentData.photoUrl ? (
+                    <img
+                      src={newStudentData.photoUrl}
+                      alt="Passport preview"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Camera className="w-6 h-6 text-slate-300" />
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <div className="font-bold text-slate-800">Student Passport-Size Photo (Optional)</div>
+                  <p className="text-[11px] text-slate-500">
+                    Automatically cropped to standard 4:5 passport portrait proportions. You can also add or change it later in the student profile.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <label className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg cursor-pointer inline-flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{newStudentData.photoUrl ? 'Change Photo' : 'Upload Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleNewStudentPhoto}
+                        className="hidden"
+                      />
+                    </label>
+                    {newStudentData.photoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setNewStudentData((prev) => ({ ...prev, photoUrl: '' }))}
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 text-rose-600 font-semibold rounded-lg hover:bg-rose-50"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-600 font-semibold mb-1">Student Full Name *</label>
@@ -593,6 +730,68 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Delete Confirmation Modal (works inside iframe without browser confirm) */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-rose-100 pb-3">
+              <div className="flex items-center gap-2 text-rose-700">
+                <AlertTriangle className="w-5 h-5" />
+                <h3 className="text-base font-bold text-slate-900">
+                  {deleteTarget.mode === 'all'
+                    ? `Delete All ${students.length} Student Profiles?`
+                    : `Delete Student: ${deleteTarget.name}?`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="text-slate-400 hover:text-slate-600 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
+              {deleteTarget.mode === 'all' ? (
+                <>
+                  <p className="font-bold">This will permanently remove all {students.length} students and their attendance, exam marks, monitoring, complaints, and meeting records from both this portal and Supabase cloud.</p>
+                  <p className="text-[11px] text-rose-800">Classes, Subjects, Exams setup, and Teacher/Admin accounts will remain safe.</p>
+                </>
+              ) : (
+                <p className="font-medium">
+                  This will permanently delete <strong>{deleteTarget.name}</strong> and all associated records from this portal and Supabase cloud.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDeleteAction}
+                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-xs disabled:opacity-50"
+              >
+                {isDeleting
+                  ? 'Deleting...'
+                  : deleteTarget.mode === 'all'
+                  ? 'Yes, Delete All Students'
+                  : 'Yes, Delete Student'}
+              </button>
+            </div>
           </div>
         </div>
       )}

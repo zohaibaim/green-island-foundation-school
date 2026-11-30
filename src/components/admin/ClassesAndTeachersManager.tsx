@@ -127,25 +127,23 @@ export const ClassesAndTeachersManager: React.FC = () => {
     }
   };
 
-  const handleWipeDatabase = () => {
-    StorageService.wipeDatabaseToCleanState(wipeAdminName, wipeAdminEmail, wipeAdminPassword);
+  const handleWipeDatabase = async () => {
+    await StorageService.wipeDatabaseToCleanState(wipeAdminName, wipeAdminEmail, wipeAdminPassword);
     setClasses(StorageService.getClasses());
     setSubjects(StorageService.getSubjects());
     setUsers(StorageService.getUsers());
     refreshUsers();
     setIsWipeModalOpen(false);
-    showNotification('Database wiped clean! All dummy student portfolios, exam marks, and logs have been cleared. Administrator account configured.', 'success');
+    showNotification('Database wiped clean! All practice student portfolios, exam marks, and logs have been cleared.', 'success');
   };
 
   const handleLoadDemoDataset = () => {
-    if (confirm('Load demonstration sample dataset? This will populate sample students, marks, and teacher accounts for testing.')) {
-      StorageService.loadSampleDemoData();
-      setClasses(StorageService.getClasses());
-      setSubjects(StorageService.getSubjects());
-      setUsers(StorageService.getUsers());
-      refreshUsers();
-      showNotification('Demonstration dataset loaded successfully.', 'success');
-    }
+    StorageService.loadSampleDemoData();
+    setClasses(StorageService.getClasses());
+    setSubjects(StorageService.getSubjects());
+    setUsers(StorageService.getUsers());
+    refreshUsers();
+    showNotification('Demonstration dataset loaded successfully.', 'success');
   };
 
   // -------------------------------------------------------------

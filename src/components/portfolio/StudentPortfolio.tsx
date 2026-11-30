@@ -41,7 +41,10 @@ import {
   Edit,
   Plus,
   Share2,
+  Camera,
+  Trash2,
 } from 'lucide-react';
+import { compressPassportPhoto } from '../../utils/imageUtils';
 
 interface StudentPortfolioProps {
   studentId: string;
@@ -60,6 +63,8 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
   const syncTick = useCloudSyncTick();
   const [activeTab, setActiveTab] = useState<number>(1);
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
+  const [photoBusy, setPhotoBusy] = useState<boolean>(false);
+  const [photoMessage, setPhotoMessage] = useState<string>('');
 
   const allStudents = StorageService.getStudents();
   const student = allStudents.find((s) => s.id === studentId) || allStudents[0];
@@ -170,6 +175,31 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const handlePassportPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !canEditStudentDetails(student)) return;
+    setPhotoBusy(true);
+    setPhotoMessage('');
+    try {
+      const compressed = await compressPassportPhoto(file);
+      StorageService.updateStudent(student.id, { photoUrl: compressed });
+      setPhotoMessage('Passport photo updated.');
+      setTimeout(() => setPhotoMessage(''), 3000);
+    } catch {
+      setPhotoMessage('Could not process image. Please select a valid JPG or PNG.');
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleRemovePassportPhoto = () => {
+    if (!canEditStudentDetails(student)) return;
+    StorageService.updateStudent(student.id, { photoUrl: '' });
+    setPhotoMessage('Passport photo removed.');
+    setTimeout(() => setPhotoMessage(''), 3000);
   };
 
   return (
@@ -331,22 +361,79 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
 
         <div className="p-5 sm:p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 bg-gradient-to-r from-slate-50 via-white to-emerald-50/20">
           <div className="flex items-center space-x-4">
-            {/* Student Photo */}
-            <div className="relative">
-              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-800 text-white flex items-center justify-center text-3xl font-extrabold shadow-md border-2 border-white">
-                {student.name.charAt(0)}
+            {/* Student Passport Photo */}
+            <div className="flex flex-col items-center gap-1.5 shrink-0">
+              <div className="relative group">
+                <div className="w-20 h-24 sm:w-24 sm:h-28 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-800 text-white flex items-center justify-center text-3xl font-extrabold shadow-md border-2 border-white overflow-hidden">
+                  {student.photoUrl ? (
+                    <img
+                      src={student.photoUrl}
+                      alt={student.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span>{student.name.charAt(0)}</span>
+                  )}
+                </div>
+
+                {canEditStudentDetails(student) && (
+                  <label
+                    title={student.photoUrl ? 'Change Passport Photo' : 'Add Passport Photo'}
+                    className="no-print absolute inset-0 rounded-xl bg-slate-900/55 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center text-white cursor-pointer text-[10px] font-bold gap-1"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>{photoBusy ? 'Saving...' : student.photoUrl ? 'Change' : 'Add Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePassportPhotoChange}
+                      disabled={photoBusy}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+
+                <span
+                  className={`absolute -bottom-1 -right-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border-2 border-white ${
+                    overallStatus.status === 'RED'
+                      ? 'bg-rose-600 text-white'
+                      : overallStatus.status === 'ORANGE'
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {overallStatus.status}
+                </span>
               </div>
-              <span
-                className={`absolute -bottom-1 -right-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border-2 border-white ${
-                  overallStatus.status === 'RED'
-                    ? 'bg-rose-600 text-white'
-                    : overallStatus.status === 'ORANGE'
-                    ? 'bg-amber-500 text-white'
-                    : 'bg-emerald-600 text-white'
-                }`}
-              >
-                {overallStatus.status}
-              </span>
+
+              {canEditStudentDetails(student) && (
+                <div className="no-print flex items-center gap-1">
+                  <label className="px-2 py-0.5 rounded-md bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-400 text-[10px] font-bold text-slate-700 hover:text-emerald-800 cursor-pointer flex items-center gap-1 shadow-2xs">
+                    <Camera className="w-3 h-3 text-emerald-600" />
+                    <span>{photoBusy ? 'Saving...' : student.photoUrl ? 'Change Photo' : 'Add Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePassportPhotoChange}
+                      disabled={photoBusy}
+                      className="hidden"
+                    />
+                  </label>
+                  {student.photoUrl && (
+                    <button
+                      type="button"
+                      onClick={handleRemovePassportPhoto}
+                      title="Remove Passport Photo"
+                      className="p-1 rounded-md bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-300 text-slate-400 hover:text-rose-600"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+              {photoMessage && (
+                <span className="no-print text-[10px] font-semibold text-emerald-700">{photoMessage}</span>
+              )}
             </div>
 
             <div>

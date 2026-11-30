@@ -20,6 +20,7 @@ import {
   KeyRound,
   ExternalLink,
   Unlink,
+  Trash2,
 } from 'lucide-react';
 import {
   getSupabaseConfig,
@@ -36,6 +37,8 @@ export const SystemSettingsAndSQL: React.FC = () => {
   const [settings, setSettings] = useState<SystemSettings>(() => StorageService.getSettings());
   const [copied, setCopied] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
+  const [confirmAction, setConfirmAction] = useState<'reset' | 'delete_students' | 'disconnect' | null>(null);
+  const [isBusyAction, setIsBusyAction] = useState(false);
 
   // Supabase Cloud Sync State
   const initialConfig = getSupabaseConfig();
@@ -100,19 +103,36 @@ export const SystemSettingsAndSQL: React.FC = () => {
   };
 
   const handleDisconnectCloud = () => {
-    if (confirm('Are you sure you want to disconnect Supabase Cloud Database? System will fall back to local offline mode.')) {
-      clearSupabaseConfig();
-      setCloudUrl('');
-      setCloudKey('');
-      setIsCloudConnected(false);
-      setCloudStatusMsg({ type: 'idle', message: 'Disconnected from cloud database.' });
-    }
+    setConfirmAction('disconnect');
   };
 
   const handleResetData = () => {
-    if (confirm('Are you sure you want to restore the initial sample dataset? Any unsaved edits will be refreshed.')) {
-      StorageService.resetToDefault();
-      window.location.reload();
+    setConfirmAction('reset');
+  };
+
+  const handleExecuteConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setIsBusyAction(true);
+    try {
+      if (confirmAction === 'disconnect') {
+        clearSupabaseConfig();
+        setCloudUrl('');
+        setCloudKey('');
+        setIsCloudConnected(false);
+        setCloudStatusMsg({ type: 'idle', message: 'Disconnected from cloud database.' });
+      } else if (confirmAction === 'delete_students') {
+        await StorageService.deleteAllStudents();
+        setSaveMsg('All student profiles and related student records have been deleted.');
+        setTimeout(() => setSaveMsg(''), 5000);
+      } else if (confirmAction === 'reset') {
+        await StorageService.resetToDefault();
+        setSettings(StorageService.getSettings());
+        setSaveMsg('Portal reset to clean default state (all practice students cleared).');
+        setTimeout(() => setSaveMsg(''), 5000);
+      }
+    } finally {
+      setIsBusyAction(false);
+      setConfirmAction(null);
     }
   };
 
@@ -135,8 +155,9 @@ export const SystemSettingsAndSQL: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={() => {
                 StorageService.downloadDatabaseBackupFile();
                 setSaveMsg('Full Master Database backup downloaded (.json)');
@@ -156,22 +177,31 @@ export const SystemSettingsAndSQL: React.FC = () => {
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (!file) return;
                   const reader = new FileReader();
                   reader.onload = (evt) => {
                     const res = StorageService.importDatabaseJSON(evt.target?.result as string);
+                    setSaveMsg(res.message);
                     if (res.success) {
-                      setSaveMsg(res.message);
-                      setTimeout(() => window.location.reload(), 1500);
-                    } else {
-                      alert(res.message);
+                      setSettings(StorageService.getSettings());
                     }
+                    setTimeout(() => setSaveMsg(''), 4500);
                   };
                   reader.readAsText(file);
                 }}
               />
             </label>
             <button
+              type="button"
+              onClick={() => setConfirmAction('delete_students')}
+              className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete All Students</span>
+            </button>
+            <button
+              type="button"
               onClick={handleResetData}
               className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs flex items-center gap-1.5 transition-colors"
             >
@@ -180,7 +210,82 @@ export const SystemSettingsAndSQL: React.FC = () => {
             </button>
           </div>
         </div>
+        {saveMsg && (
+          <div className="mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{saveMsg}</span>
+          </div>
+        )}
       </div>
+
+      {/* In-App Confirmation Modal for Delete All Students / Reset Defaults / Disconnect */}
+      {confirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-rose-700">
+                <AlertTriangle className="w-5 h-5" />
+                <h3 className="text-base font-bold text-slate-900">
+                  {confirmAction === 'delete_students'
+                    ? 'Delete All Student Profiles?'
+                    : confirmAction === 'reset'
+                    ? 'Reset System to Default?'
+                    : 'Disconnect Supabase Cloud?'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isBusyAction}
+                onClick={() => setConfirmAction(null)}
+                className="text-slate-400 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900">
+              {confirmAction === 'delete_students' ? (
+                <p>
+                  This will delete <strong>all students</strong> and their attendance, marks, monitoring, complaints, and parent meetings from both local storage and Supabase cloud. Classes, Subjects, Exams setup, and Teacher accounts stay safe.
+                </p>
+              ) : confirmAction === 'reset' ? (
+                <p>
+                  This will restore default school settings, clear all practice students, marks, attendance, and exams, and sync the clean default state to Supabase cloud.
+                </p>
+              ) : (
+                <p>
+                  Are you sure you want to disconnect Supabase Cloud Database? The portal will fall back to local browser storage only.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isBusyAction}
+                onClick={() => setConfirmAction(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isBusyAction}
+                onClick={handleExecuteConfirmedAction}
+                className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-xs disabled:opacity-50"
+              >
+                {isBusyAction
+                  ? 'Processing...'
+                  : confirmAction === 'delete_students'
+                  ? 'Yes, Delete All Students'
+                  : confirmAction === 'reset'
+                  ? 'Yes, Reset Defaults'
+                  : 'Disconnect'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Supabase Cloud Database Connection (Multi-Device Online Sync) */}
       <div className="bg-white rounded-2xl border-2 border-emerald-500/40 shadow-md p-6 space-y-5">

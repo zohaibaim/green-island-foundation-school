@@ -39,6 +39,9 @@ import {
   syncObservationsToSupabase,
   syncSettingsToSupabase,
   pushAllLocalToSupabase,
+  clearAllStudentsInSupabase,
+  clearAllPortalDataInSupabase,
+  emitCloudSyncEvent,
 } from './supabaseClient';
 
 
@@ -453,7 +456,18 @@ export class StorageService {
     const filtered = students.filter((s) => s.id !== id);
     if (filtered.length !== students.length) {
       saveItem(STORAGE_KEYS.STUDENTS, filtered);
+      saveItem(STORAGE_KEYS.ATTENDANCE, this.getAttendance().filter((a) => a.studentId !== id));
+      saveItem(STORAGE_KEYS.MONITORING, this.getMonitoring().filter((m) => m.studentId !== id));
+      saveItem(STORAGE_KEYS.COMPLAINTS, this.getComplaints().filter((c) => c.studentId !== id));
+      saveItem(STORAGE_KEYS.MARKS, this.getMarks().filter((m) => m.studentId !== id));
+      saveItem(STORAGE_KEYS.HEALTH, this.getHealthRecords().filter((h) => h.studentId !== id));
+      saveItem(STORAGE_KEYS.UNIFORM, this.getUniformRecords().filter((u) => u.studentId !== id));
+      saveItem(STORAGE_KEYS.OBSERVATIONS, this.getObservations().filter((o) => o.studentId !== id));
+      saveItem(STORAGE_KEYS.ACTIVITIES, this.getActivities().filter((a) => a.studentId !== id));
+      saveItem(STORAGE_KEYS.PARENT_MEETINGS, this.getParentMeetings().filter((p) => p.studentId !== id));
+      saveItem(STORAGE_KEYS.DOCS, this.getDocs().filter((d) => d.studentId !== id));
       deleteStudentFromSupabase(id).catch(() => {});
+      emitCloudSyncEvent([STORAGE_KEYS.STUDENTS]);
       return true;
     }
     return false;
@@ -1072,8 +1086,35 @@ export class StorageService {
     });
   }
 
-  // Reset database to initial blank dataset
-  static resetToDefault(): void {
+  // Delete all student profiles & student records (keeps classes, subjects, exams, staff & settings intact)
+  static async deleteAllStudents(): Promise<void> {
+    saveItem(STORAGE_KEYS.STUDENTS, []);
+    saveItem(STORAGE_KEYS.ATTENDANCE, []);
+    saveItem(STORAGE_KEYS.MONITORING, []);
+    saveItem(STORAGE_KEYS.COMPLAINTS, []);
+    saveItem(STORAGE_KEYS.MARKS, []);
+    saveItem(STORAGE_KEYS.HEALTH, []);
+    saveItem(STORAGE_KEYS.UNIFORM, []);
+    saveItem(STORAGE_KEYS.OBSERVATIONS, []);
+    saveItem(STORAGE_KEYS.ACTIVITIES, []);
+    saveItem(STORAGE_KEYS.PARENT_MEETINGS, []);
+    saveItem(STORAGE_KEYS.DOCS, []);
+    await clearAllStudentsInSupabase();
+    emitCloudSyncEvent([
+      STORAGE_KEYS.STUDENTS,
+      STORAGE_KEYS.ATTENDANCE,
+      STORAGE_KEYS.MONITORING,
+      STORAGE_KEYS.COMPLAINTS,
+      STORAGE_KEYS.MARKS,
+      STORAGE_KEYS.HEALTH,
+      STORAGE_KEYS.UNIFORM,
+      STORAGE_KEYS.OBSERVATIONS,
+      STORAGE_KEYS.PARENT_MEETINGS,
+    ]);
+  }
+
+  // Reset database to initial blank dataset (locally & in Supabase cloud)
+  static async resetToDefault(): Promise<void> {
     saveItem(STORAGE_KEYS.SETTINGS, INITIAL_SETTINGS);
     saveItem(STORAGE_KEYS.CLASSES, INITIAL_CLASSES);
     saveItem(STORAGE_KEYS.SUBJECTS, INITIAL_SUBJECTS);
@@ -1091,12 +1132,16 @@ export class StorageService {
     saveItem(STORAGE_KEYS.PARENT_MEETINGS, INITIAL_PARENT_MEETINGS);
     saveItem(STORAGE_KEYS.DOCS, INITIAL_DOCS);
     localStorage.setItem('gifs_active_user_id', INITIAL_USERS[0].id);
+
+    await clearAllPortalDataInSupabase(INITIAL_USERS[0].email);
+    await pushAllLocalToSupabase();
+    emitCloudSyncEvent(Object.values(STORAGE_KEYS));
   }
 
-  // Completely wipe to blank database with custom admin email/name
-  static wipeDatabaseToCleanState(adminName?: string, adminEmail?: string, adminPassword?: string): void {
+  // Completely wipe to blank database with custom admin email/name (locally & in Supabase cloud)
+  static async wipeDatabaseToCleanState(adminName?: string, adminEmail?: string, adminPassword?: string): Promise<void> {
     const cleanAdmin: User = {
-      id: 'u-admin',
+      id: '00000000-0000-4000-8000-000000000001',
       name: adminName || 'Zohaib (Administrator)',
       email: (adminEmail || 'zohaib.aim@gmail.com').toLowerCase(),
       role: 'admin',
@@ -1124,6 +1169,10 @@ export class StorageService {
     saveItem(STORAGE_KEYS.PARENT_MEETINGS, []);
     saveItem(STORAGE_KEYS.DOCS, []);
     localStorage.setItem('gifs_active_user_id', cleanAdmin.id);
+
+    await clearAllPortalDataInSupabase(cleanAdmin.email);
+    await pushAllLocalToSupabase();
+    emitCloudSyncEvent(Object.values(STORAGE_KEYS));
   }
 
   // Load complete pre-configured demonstration dataset
@@ -1145,6 +1194,8 @@ export class StorageService {
     saveItem(STORAGE_KEYS.PARENT_MEETINGS, DEMO_PARENT_MEETINGS);
     saveItem(STORAGE_KEYS.DOCS, DEMO_DOCS);
     localStorage.setItem('gifs_active_user_id', DEMO_USERS[0].id);
+    pushAllLocalToSupabase().catch(() => {});
+    emitCloudSyncEvent(Object.values(STORAGE_KEYS));
   }
 
   // Master Database Backup (JSON Export)

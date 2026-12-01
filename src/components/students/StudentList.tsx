@@ -18,9 +18,13 @@ import {
   Edit,
   Sparkles,
   Camera,
+  Paperclip,
+  Save,
+  X,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { compressPassportPhoto } from '../../utils/imageUtils';
+import { syncStudentsToSupabase } from '../../db/supabaseClient';
 
 interface StudentListProps {
   onSelectStudent: (studentId: string) => void;
@@ -72,6 +76,10 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
   >(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [uploadingPhotoIds, setUploadingPhotoIds] = useState<Record<string, boolean>>({});
+  const [attachedPhotoNames, setAttachedPhotoNames] = useState<Record<string, string>>({});
+  const [sessionSavedPhotoCount, setSessionSavedPhotoCount] = useState<number>(0);
+  const [isSyncingPhotos, setIsSyncingPhotos] = useState<boolean>(false);
 
   const alertsMap = useMemo(() => StorageService.computeAllStudentAlerts(), [students]);
 
@@ -197,6 +205,75 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
     }
   };
 
+  // Inline Class-List Paperclip Photo Attach & Instant Save
+  const handleRowPhotoAttach = async (student: Student, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingPhotoIds((prev) => ({ ...prev, [student.id]: true }));
+    try {
+      const compressed = await compressPassportPhoto(file);
+      const updated = StorageService.updateStudent(student.id, { photoUrl: compressed });
+      if (updated) {
+        setStudents(StorageService.getStudents());
+        setAttachedPhotoNames((prev) => ({ ...prev, [student.id]: file.name }));
+        setSessionSavedPhotoCount((c) => c + 1);
+        setStatusNotice({
+          type: 'success',
+          text: `Passport photo attached & saved for ${student.name} (Roll #${student.rollNo}).`,
+        });
+        setTimeout(() => setStatusNotice(null), 3500);
+      }
+    } catch {
+      setStatusNotice({
+        type: 'error',
+        text: `Could not attach "${file.name}". Please choose a valid JPG/PNG/WebP image.`,
+      });
+      setTimeout(() => setStatusNotice(null), 4000);
+    } finally {
+      setUploadingPhotoIds((prev) => ({ ...prev, [student.id]: false }));
+    }
+  };
+
+  const handleRowPhotoRemove = (student: Student) => {
+    StorageService.updateStudent(student.id, { photoUrl: undefined });
+    setStudents(StorageService.getStudents());
+    setAttachedPhotoNames((prev) => {
+      const next = { ...prev };
+      delete next[student.id];
+      return next;
+    });
+    setStatusNotice({
+      type: 'success',
+      text: `Photo removed for ${student.name}.`,
+    });
+    setTimeout(() => setStatusNotice(null), 3000);
+  };
+
+  const handleSaveAndSyncClassPhotos = async () => {
+    if (filteredStudents.length === 0) return;
+    setIsSyncingPhotos(true);
+    try {
+      await syncStudentsToSupabase(filteredStudents);
+      const withPhotos = filteredStudents.filter((s) => Boolean(s.photoUrl)).length;
+      setSessionSavedPhotoCount(0);
+      setStatusNotice({
+        type: 'success',
+        text: `All class photos saved & synced to cloud (${withPhotos} of ${filteredStudents.length} students have passport photos).`,
+      });
+      setTimeout(() => setStatusNotice(null), 4500);
+    } catch {
+      setStatusNotice({
+        type: 'error',
+        text: 'Photos are saved locally, but cloud sync could not complete right now. Please check connection.',
+      });
+      setTimeout(() => setStatusNotice(null), 4500);
+    } finally {
+      setIsSyncingPhotos(false);
+    }
+  };
+
   // Delete Single Student (opens in-app confirmation modal)
   const handleDeleteStudent = (id: string, name: string) => {
     setDeleteTarget({ mode: 'single', id, name });
@@ -311,6 +388,18 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
               <span>Export Excel ({filteredStudents.length})</span>
             </button>
 
+            {canEditStudentDetails() && sessionSavedPhotoCount > 0 && (
+              <button
+                type="button"
+                disabled={isSyncingPhotos}
+                onClick={handleSaveAndSyncClassPhotos}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isSyncingPhotos ? 'Saving Photos...' : `Save & Sync Photos (${sessionSavedPhotoCount})`}</span>
+              </button>
+            )}
+
             {canManageUsers() && students.length > 0 && (
               <button
                 type="button"
@@ -410,6 +499,7 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
                 <th className="py-3 px-3">Admission No</th>
                 <th className="py-3 px-3">Father / Guardian</th>
                 <th className="py-3 px-3">Parent Phone</th>
+                <th className="py-3 px-3">Attach Photo</th>
                 <th className="py-3 px-3">Alert Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -417,7 +507,7 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
             <tbody className="divide-y divide-slate-100">
               {filteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400 text-xs">
+                  <td colSpan={8} className="py-8 text-center text-slate-400 text-xs">
                     No students match the selected filters.
                   </td>
                 </tr>
@@ -475,6 +565,60 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
                           <Phone className="w-3 h-3 text-slate-400" />
                           <span>{std.parentContact}</span>
                         </div>
+                      </td>
+
+                      <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
+                        {canEditStudentDetails(std) ? (
+                          <div className="flex items-center gap-1">
+                            <label
+                              title={
+                                std.photoUrl
+                                  ? attachedPhotoNames[std.id]
+                                    ? `Saved: ${attachedPhotoNames[std.id]} (Click to change)`
+                                    : 'Passport photo saved (Click to change)'
+                                  : 'Click to attach student passport photo'
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors whitespace-nowrap ${
+                                uploadingPhotoIds[std.id]
+                                  ? 'bg-amber-50 border-amber-200 text-amber-800 cursor-wait'
+                                  : std.photoUrl
+                                  ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                                  : 'bg-slate-50 hover:bg-emerald-50 border-slate-300 hover:border-emerald-400 text-slate-700 hover:text-emerald-800'
+                              }`}
+                            >
+                              <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                              <span className="max-w-[95px] truncate">
+                                {uploadingPhotoIds[std.id]
+                                  ? 'Saving...'
+                                  : std.photoUrl
+                                  ? attachedPhotoNames[std.id] || 'Saved ✓'
+                                  : 'Attach Photo'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                disabled={Boolean(uploadingPhotoIds[std.id])}
+                                onChange={(e) => handleRowPhotoAttach(std, e)}
+                                className="hidden"
+                              />
+                            </label>
+                            {std.photoUrl && !uploadingPhotoIds[std.id] && (
+                              <button
+                                type="button"
+                                onClick={() => handleRowPhotoRemove(std)}
+                                title="Remove attached photo"
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 transition-colors"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 font-medium">
+                            <Paperclip className="w-3 h-3" />
+                            <span>{std.photoUrl ? 'Attached' : 'No Photo'}</span>
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3 px-3">

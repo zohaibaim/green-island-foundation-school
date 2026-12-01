@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { StorageService } from '../../db/storage';
+import { useAuth } from '../../context/AuthContext';
 import { Student } from '../../types';
 import {
   FileSpreadsheet,
@@ -15,9 +16,19 @@ import {
   Table,
   Paperclip,
   X,
+  GraduationCap,
+  Save,
+  AlertTriangle,
+  Users,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { compressPassportPhoto, extractEmbeddedPhotosFromXlsx } from '../../utils/imageUtils';
+import {
+  exportExamSectionTemplateWorkbook,
+  exportExamAllSectionsWorkbook,
+  parseExamMarksExcelFile,
+  ParsedExamWorkbookResult,
+} from '../../utils/examExcelUtils';
 
 type StudentPayload = Omit<Student, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -39,9 +50,22 @@ const TEMPLATE_COLUMNS: { key: string; required: boolean; example: string }[] = 
 export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => void }> = ({
   onNavigateToStudent,
 }) => {
+  const { currentUser, canEnterMarksForSubject } = useAuth();
   const classes = StorageService.getClasses();
 
-  // Wizard Steps (1 through 3)
+  const [importMode, setImportMode] = useState<'students' | 'exam_marks'>('students');
+
+  // Exam Marks Bulk Import State
+  const [marksClassId, setMarksClassId] = useState<string>(classes[0]?.id || 'c9');
+  const [marksSectionId, setMarksSectionId] = useState<string>(classes[0]?.sections[0] || 'A');
+  const [marksExamId, setMarksExamId] = useState<string>('');
+  const [marksExcelFileName, setMarksExcelFileName] = useState<string>('');
+  const [marksParseError, setMarksParseError] = useState<string>('');
+  const [marksParseResult, setMarksParseResult] = useState<ParsedExamWorkbookResult | null>(null);
+  const [marksImportSuccess, setMarksImportSuccess] = useState<string>('');
+  const [isParsingMarks, setIsParsingMarks] = useState<boolean>(false);
+
+  // Wizard Steps (1 through 3) for Student Registration
   const [step, setStep] = useState<number>(1);
   const [academicYear, setAcademicYear] = useState<string>('2026-2027');
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || 'c9');
@@ -699,10 +723,97 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
 
   const selClass = classes.find((c) => c.id === selectedClassId) || classes[0];
 
+  // Exam Marks computed helpers
+  const allExamsList = StorageService.getExaminations();
+  const allStudentsList = StorageService.getStudents();
+  const allMarksList = StorageService.getMarks();
+  const marksClassObj = classes.find((c) => c.id === marksClassId) || classes[0];
+  const marksAvailableSections = marksClassObj?.sections || ['A', 'B', 'C', 'D'];
+
+  const marksExamsForClass = useMemo(() => {
+    return allExamsList.filter(
+      (ex) => ex.classId === marksClassId && (ex.sectionId === 'ALL' || ex.sectionId === marksSectionId)
+    );
+  }, [allExamsList, marksClassId, marksSectionId]);
+
+  const activeMarksExam =
+    marksExamsForClass.find((ex) => ex.id === marksExamId) || marksExamsForClass[0] || null;
+
+  const marksSectionStudents = useMemo(() => {
+    return allStudentsList.filter(
+      (s) => s.classId === marksClassId && s.sectionId === marksSectionId && s.status === 'Active'
+    );
+  }, [allStudentsList, marksClassId, marksSectionId]);
+
+  const handleMarksClassChange = (newClassId: string) => {
+    setMarksClassId(newClassId);
+    const cls = classes.find((c) => c.id === newClassId);
+    if (cls && cls.sections.length > 0 && !cls.sections.includes(marksSectionId)) {
+      setMarksSectionId(cls.sections[0]);
+    }
+    setMarksParseResult(null);
+    setMarksParseError('');
+    setMarksImportSuccess('');
+  };
+
+  const handleDownloadMarksTemplateFromHub = (allSections = false) => {
+    if (!activeMarksExam || !marksClassObj) return;
+    if (allSections) {
+      exportExamAllSectionsWorkbook(activeMarksExam, marksClassObj, allStudentsList, allMarksList);
+    } else {
+      exportExamSectionTemplateWorkbook(
+        activeMarksExam,
+        marksClassObj,
+        marksSectionId,
+        allStudentsList,
+        allMarksList
+      );
+    }
+  };
+
+  const handleUploadMarksExcelFromHub = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeMarksExam) return;
+
+    setMarksExcelFileName(file.name);
+    setMarksParseError('');
+    setMarksImportSuccess('');
+    setMarksParseResult(null);
+    setIsParsingMarks(true);
+
+    try {
+      const parsed = await parseExamMarksExcelFile(
+        file,
+        activeMarksExam,
+        marksClassId,
+        marksSectionId,
+        marksSectionStudents,
+        canEnterMarksForSubject,
+        currentUser
+      );
+      setMarksParseResult(parsed);
+    } catch (err: any) {
+      setMarksParseError(err?.message || 'Could not read Excel marks file.');
+    } finally {
+      setIsParsingMarks(false);
+    }
+  };
+
+  const handleConfirmMarksImportFromHub = () => {
+    if (!marksParseResult || !activeMarksExam || marksParseResult.recordsToSave.length === 0) return;
+    StorageService.saveBulkMarks(marksParseResult.recordsToSave);
+    setMarksImportSuccess(
+      `Successfully saved ${marksParseResult.recordsToSave.length} subject mark entries for ${marksParseResult.validStudentsCount} students in ${marksClassObj?.name} - Section ${marksSectionId} (${activeMarksExam.name})!`
+    );
+    setMarksParseResult(null);
+    setMarksExcelFileName('');
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center space-x-3">
             <span className="p-2.5 bg-emerald-100 text-emerald-800 rounded-xl">
@@ -710,23 +821,29 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
             </span>
             <div>
               <h2 className="text-lg font-bold text-slate-900">
-                Bulk Student Registration & Master Excel Export
+                {importMode === 'students'
+                  ? 'Bulk Student Registration & Master Excel Export'
+                  : 'Bulk Exam Marks Import (Class & Section Wise)'}
               </h2>
               <p className="text-xs text-slate-500">
-                Download the complete Excel template with all Student Registration headings, fill student rows, and import all at once
+                {importMode === 'students'
+                  ? 'Download the complete Excel template with all Student Registration headings, fill student rows, and import all at once'
+                  : 'Select Class, Section & Exam → Export Excel Marks Template → Fill all subject marks → Import back to update every student automatically'}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-colors"
-            >
-              <Download className="w-4 h-4 text-emerald-600" />
-              <span>Download Full Registration Template (.xlsx)</span>
-            </button>
+            {importMode === 'students' && (
+              <button
+                type="button"
+                onClick={handleDownloadTemplate}
+                className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-colors"
+              >
+                <Download className="w-4 h-4 text-emerald-600" />
+                <span>Download Full Registration Template (.xlsx)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportAllSchoolData}
@@ -738,8 +855,37 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
           </div>
         </div>
 
-        {/* Wizard Step Pills */}
-        <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs">
+        {/* Mode Switcher */}
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+          <button
+            type="button"
+            onClick={() => setImportMode('students')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
+              importMode === 'students'
+                ? 'bg-emerald-700 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Bulk Student Registration</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setImportMode('exam_marks')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
+              importMode === 'exam_marks'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>Bulk Exam Marks Import (Class & Section)</span>
+          </button>
+        </div>
+
+        {/* Wizard Step Pills (Students mode only) */}
+        {importMode === 'students' && (
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
           <div className="flex items-center space-x-2">
             <span
               className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs ${
@@ -777,10 +923,269 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
             </span>
           </div>
         </div>
+        )}
       </div>
 
+      {/* BULK EXAM MARKS IMPORT SECTION */}
+      {importMode === 'exam_marks' && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-4 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">1. Select Class</label>
+                <select
+                  value={marksClassId}
+                  onChange={(e) => handleMarksClassChange(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-slate-900"
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.category})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">2. Select Section</label>
+                <select
+                  value={marksSectionId}
+                  onChange={(e) => {
+                    setMarksSectionId(e.target.value);
+                    setMarksParseResult(null);
+                    setMarksParseError('');
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-slate-900"
+                >
+                  {marksAvailableSections.map((sec) => (
+                    <option key={sec} value={sec}>
+                      Section {sec}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">
+                  3. Select Created Examination ({marksExamsForClass.length})
+                </label>
+                <select
+                  value={activeMarksExam?.id || ''}
+                  onChange={(e) => {
+                    setMarksExamId(e.target.value);
+                    setMarksParseResult(null);
+                    setMarksParseError('');
+                  }}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-bold text-slate-900"
+                >
+                  {marksExamsForClass.length === 0 ? (
+                    <option value="">No Exam Configured for {marksClassObj?.name}</option>
+                  ) : (
+                    marksExamsForClass.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.name} ({ex.category}) — Total: {ex.totalExamMarks}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            </div>
+
+            {activeMarksExam ? (
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="font-bold text-emerald-950 text-sm">
+                    {marksClassObj?.name} - Section {marksSectionId} • {activeMarksExam.name}
+                  </div>
+                  <div className="text-[11px] text-emerald-800">
+                    Active Students: <strong>{marksSectionStudents.length}</strong> • Allowed Subjects:{' '}
+                    <strong>{activeMarksExam.subjects.map((s) => `${s.subjectName} (${s.totalMarks})`).join(', ')}</strong>
+                  </div>
+                  <div className="text-[11px] text-emerald-700">
+                    Template includes Roll #, GR #, Student Name, Father Name, Exam Name, all Subject columns, Total Obtained, Percentage (%) & Grade formulas.
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadMarksTemplateFromHub(false)}
+                    className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl shadow-xs flex items-center gap-1.5"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Section {marksSectionId} Template</span>
+                  </button>
+                  {activeMarksExam.sectionId === 'ALL' && marksAvailableSections.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadMarksTemplateFromHub(true)}
+                      className="px-3.5 py-2 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold rounded-xl flex items-center gap-1.5"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>All Sections (.xlsx)</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  No examination configured for {marksClassObj?.name} - Section {marksSectionId} yet. Go to Examinations & Marks → Create & Configure Exams first.
+                </span>
+              </div>
+            )}
+
+            {activeMarksExam && (
+              <div className="p-6 rounded-xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 text-center space-y-2">
+                <div className="font-bold text-slate-900 text-sm">
+                  Upload Filled Exam Marks Excel (.xlsx) for {marksClassObj?.name} - Section {marksSectionId}
+                </div>
+                <p className="text-[11px] text-slate-500 max-w-lg mx-auto">
+                  After entering subject marks in the downloaded Excel sheet, upload it here to update all students and subjects at once.
+                </p>
+                <div className="pt-1">
+                  <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl cursor-pointer shadow-xs">
+                    <Upload className="w-4 h-4" />
+                    <span>
+                      {isParsingMarks
+                        ? 'Reading Excel...'
+                        : marksExcelFileName
+                        ? `Replace File (${marksExcelFileName})`
+                        : 'Select Filled Excel File (.xlsx)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      disabled={isParsingMarks || marksSectionStudents.length === 0}
+                      onChange={handleUploadMarksExcelFromHub}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {marksParseError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{marksParseError}</span>
+              </div>
+            )}
+
+            {marksImportSuccess && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{marksImportSuccess}</span>
+              </div>
+            )}
+
+            {marksParseResult && (
+              <div className="space-y-3 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-bold text-slate-800">
+                      Sheet: <span className="text-indigo-700">{marksParseResult.sheetUsed}</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                      {marksParseResult.validStudentsCount} Students Ready
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
+                      {marksParseResult.recordsToSave.length} Subject Mark Entries
+                    </span>
+                    {marksParseResult.errorRowsCount > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                        {marksParseResult.errorRowsCount} Row(s) With Errors
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={marksParseResult.recordsToSave.length === 0}
+                    onClick={handleConfirmMarksImportFromHub}
+                    className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white font-bold rounded-xl shadow-xs flex items-center gap-1.5"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>Confirm & Save All Marks ({marksParseResult.recordsToSave.length})</span>
+                  </button>
+                </div>
+
+                <div className="border border-slate-200 rounded-xl overflow-x-auto max-h-80">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-100 text-slate-600 uppercase font-bold sticky top-0">
+                      <tr>
+                        <th className="py-2 px-2.5">Roll #</th>
+                        <th className="py-2 px-2.5">Student Name</th>
+                        {marksParseResult.matchedSubjectNames.map((subj) => (
+                          <th key={subj} className="py-2 px-2 text-center">
+                            {subj.split(' ')[0]}
+                          </th>
+                        ))}
+                        <th className="py-2 px-2 text-center">Total</th>
+                        <th className="py-2 px-2 text-center">%</th>
+                        <th className="py-2 px-2 text-center">Grade</th>
+                        <th className="py-2 px-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {marksParseResult.rows.map((row) => (
+                        <tr
+                          key={row.rowNumber}
+                          className={row.errors.length > 0 ? 'bg-rose-50/70' : 'hover:bg-slate-50'}
+                        >
+                          <td className="py-2 px-2.5 font-mono font-bold text-slate-700">
+                            {row.matchedStudent?.rollNo || row.excelRollNo}
+                          </td>
+                          <td className="py-2 px-2.5 font-bold text-slate-900">
+                            {row.matchedStudent?.name || row.excelName}
+                          </td>
+                          {marksParseResult.matchedSubjectNames.map((subj) => {
+                            const cell = row.cells[subj];
+                            return (
+                              <td key={subj} className="py-2 px-2 text-center font-mono">
+                                {cell?.error ? (
+                                  <span className="text-rose-700 font-bold" title={cell.error}>
+                                    Err
+                                  </span>
+                                ) : cell?.obtainedMarks !== null && cell?.obtainedMarks !== undefined ? (
+                                  <span className="font-bold text-slate-800">
+                                    {cell.obtainedMarks}/{cell.totalMarks}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-300">-</span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className="py-2 px-2 text-center font-mono font-bold text-slate-900">
+                            {row.totalMaxEntered > 0 ? `${row.totalObtained}/${row.totalMaxEntered}` : '-'}
+                          </td>
+                          <td className="py-2 px-2 text-center font-mono font-bold">
+                            {row.overallPct !== null ? `${row.overallPct}%` : '-'}
+                          </td>
+                          <td className="py-2 px-2 text-center font-bold">{row.overallGrade}</td>
+                          <td className="py-2 px-2.5">
+                            {row.errors.length > 0 ? (
+                              <span className="text-rose-700 font-bold">{row.errors[0]}</span>
+                            ) : row.enteredSubjectsCount === 0 ? (
+                              <span className="text-slate-400">Blank</span>
+                            ) : (
+                              <span className="text-emerald-700 font-bold">Ready ✓</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Step 1: Target Class & File Upload */}
-      {step === 1 && (
+      {importMode === 'students' && step === 1 && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div>
@@ -913,7 +1318,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
       )}
 
       {/* Step 2: Validation & Preview */}
-      {step === 2 && (
+      {importMode === 'students' && step === 2 && (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -1199,7 +1604,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
       )}
 
       {/* Step 3: Success Confirmation */}
-      {step === 3 && (
+      {importMode === 'students' && step === 3 && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-8 text-center space-y-5">
           <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-8 h-8" />

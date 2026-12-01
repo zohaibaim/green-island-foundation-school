@@ -21,8 +21,17 @@ import {
   Sparkles,
   CheckSquare,
   Square,
+  Upload,
+  FileSpreadsheet,
+  X,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import {
+  exportExamSectionTemplateWorkbook,
+  exportExamAllSectionsWorkbook,
+  parseExamMarksExcelFile,
+  ParsedExamWorkbookResult,
+} from '../../utils/examExcelUtils';
 
 type PaperConfig = {
   subjectName: string;
@@ -162,6 +171,13 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const [selectedSubject, setSelectedSubject] = useState<string>(initialSubject);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
   const [actionErrorMsg, setActionErrorMsg] = useState<string>('');
+  const [justCreatedExams, setJustCreatedExams] = useState<Examination[]>([]);
+  const [templateSectionByExam, setTemplateSectionByExam] = useState<Record<string, string>>({});
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [importFileName, setImportFileName] = useState<string>('');
+  const [importParseError, setImportParseError] = useState<string>('');
+  const [importResult, setImportResult] = useState<ParsedExamWorkbookResult | null>(null);
+  const [isParsingImport, setIsParsingImport] = useState<boolean>(false);
 
   const selectedClass = classes.find((c) => c.id === selectedClassId) || classes[0];
   const availableSections = selectedClass?.sections || ['A', 'B', 'C', 'D'];
@@ -391,6 +407,76 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     );
   };
 
+  // Download Class & Section-Wise Exam Marks Template (.xlsx)
+  const handleDownloadExamTemplate = (
+    examObj: Examination | null = currentExam,
+    clsId: string = selectedClassId,
+    secId: string = selectedSectionId
+  ) => {
+    if (!examObj) return;
+    const clsObj = classes.find((c) => c.id === clsId) || selectedClass;
+    if (!clsObj) return;
+
+    if (secId === 'ALL') {
+      const { exportedSections } = exportExamAllSectionsWorkbook(examObj, clsObj, allStudents, allMarks);
+      setSaveSuccessMsg(
+        `✓ Downloaded Excel Marks Template for ${clsObj.name} (${exportedSections.map((s) => `Sec ${s}`).join(', ')}) — fill subject marks & import back to save all marks automatically!`
+      );
+    } else {
+      exportExamSectionTemplateWorkbook(examObj, clsObj, secId, allStudents, allMarks);
+      setSaveSuccessMsg(
+        `✓ Downloaded ${clsObj.name} - Section ${secId} Marks Template (.xlsx) for "${examObj.name}". Fill subject marks and use "Import Marks (.xlsx)" to upload all subjects at once!`
+      );
+    }
+    setTimeout(() => setSaveSuccessMsg(''), 5500);
+  };
+
+  // Parse Uploaded Exam Marks Excel File
+  const handleExamExcelFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !currentExam) return;
+
+    setImportFileName(file.name);
+    setImportParseError('');
+    setImportResult(null);
+    setIsParsingImport(true);
+
+    try {
+      const parsed = await parseExamMarksExcelFile(
+        file,
+        currentExam,
+        selectedClassId,
+        selectedSectionId,
+        targetStudents,
+        canEnterMarksForSubject,
+        currentUser
+      );
+      setImportResult(parsed);
+    } catch (err: any) {
+      setImportParseError(err?.message || 'Failed to read uploaded Excel file.');
+    } finally {
+      setIsParsingImport(false);
+    }
+  };
+
+  // Confirm & Save All Parsed Exam Marks (All Allowed Subjects for All Matched Students)
+  const handleConfirmImportExamMarks = () => {
+    if (!importResult || !currentExam || importResult.recordsToSave.length === 0) return;
+
+    StorageService.saveBulkMarks(importResult.recordsToSave);
+    isDirtyRef.current = false;
+    setAllMarks(StorageService.getMarks());
+    setCloudExamTick((t) => t + 1);
+    setIsImportModalOpen(false);
+    setImportResult(null);
+    setImportFileName('');
+    setSaveSuccessMsg(
+      `✓ Bulk imported ${importResult.recordsToSave.length} subject mark entries for ${importResult.validStudentsCount} students in ${selectedClass?.name} - Section ${selectedSectionId} (${currentExam.name})!`
+    );
+    setTimeout(() => setSaveSuccessMsg(''), 6000);
+  };
+
   // =========================================================================
   // PRE-EXAM SETUP & CONFIGURATION STATE (Admin & Principal Only)
   // =========================================================================
@@ -534,7 +620,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     }));
 
     if (editingExamId) {
-      StorageService.updateExamination(editingExamId, {
+      const updatedExam = StorageService.updateExamination(editingExamId, {
         academicYear: examFormYear,
         classId: examFormClassIds[0],
         sectionId: examFormSectionScope || 'ALL',
@@ -545,11 +631,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         totalExamMarks,
         subjects: configuredSubjects,
       });
-      setSaveSuccessMsg(`✓ Examination "${examFormName}" updated successfully!`);
+      if (updatedExam) {
+        setJustCreatedExams([updatedExam]);
+      }
+      setSaveSuccessMsg(`✓ Examination "${examFormName}" updated successfully! Class Excel templates are ready below.`);
     } else {
       let createdCount = 0;
       let updatedCount = 0;
       const currentList = StorageService.getExaminations();
+      const affectedExams: Examination[] = [];
 
       examFormClassIds.forEach((clsId) => {
         const clsObj = classes.find((c) => c.id === clsId);
@@ -572,16 +662,17 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         );
 
         if (existingSame) {
-          StorageService.updateExamination(existingSame.id, {
+          const updatedEx = StorageService.updateExamination(existingSame.id, {
             academicYear: examFormYear,
             date: examFormDate,
             passingPercentage: examFormPassingPct,
             totalExamMarks: clsTotalMarks,
             subjects: papersToUse,
           });
+          if (updatedEx) affectedExams.push(updatedEx);
           updatedCount++;
         } else {
-          StorageService.addExamination({
+          const createdEx = StorageService.addExamination({
             academicYear: examFormYear,
             classId: clsId,
             sectionId: examFormSectionScope || 'ALL',
@@ -593,19 +684,21 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
             createdBy: currentUser?.name || 'Admin / Principal',
             subjects: papersToUse,
           });
+          affectedExams.push(createdEx);
           createdCount++;
         }
         void clsObj;
       });
 
+      setJustCreatedExams(affectedExams);
       setSaveSuccessMsg(
-        `✓ Examination configured for ${examFormClassIds.length} class(es) (${createdCount} created, ${updatedCount} updated)! Teachers can now enter marks for their assigned subjects.`
+        `✓ Examination configured for ${examFormClassIds.length} class(es) (${createdCount} created, ${updatedCount} updated)! Class & Section Excel Templates are ready to export below.`
       );
     }
 
     setAllExams(StorageService.getExaminations());
     resetExamBuilder();
-    setTimeout(() => setSaveSuccessMsg(''), 5000);
+    setTimeout(() => setSaveSuccessMsg(''), 6000);
   };
 
   const handleDeleteExam = (exId: string) => {
@@ -689,6 +782,34 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               </button>
             )}
 
+            {activeView !== 'create_exams' && currentExam && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadExamTemplate(currentExam, selectedClassId, selectedSectionId)}
+                  className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                  <span>Marks Template (.xlsx)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportParseError('');
+                    setImportResult(null);
+                    setImportFileName('');
+                    setIsImportModalOpen(true);
+                  }}
+                  disabled={targetStudents.length === 0}
+                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Bulk Import Marks (.xlsx)</span>
+                </button>
+              </>
+            )}
+
             {activeView === 'subject_entry' && (
               <button
                 type="button"
@@ -709,7 +830,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                 className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
               >
                 <Download className="w-4 h-4" />
-                <span>Export Excel (.xlsx)</span>
+                <span>Export Result Sheet (.xlsx)</span>
               </button>
             )}
           </div>
@@ -1478,6 +1599,90 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
             </div>
           </form>
 
+          {/* Post-Creation Class & Section Excel Templates Quick Export */}
+          {justCreatedExams.length > 0 && (
+            <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-5 space-y-3 shadow-xs">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="p-2 bg-emerald-600 text-white rounded-xl">
+                    <FileSpreadsheet className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <h4 className="text-sm font-bold text-emerald-950">
+                      Class & Section Excel Marks Templates Ready ({justCreatedExams.length} Class{justCreatedExams.length > 1 ? 'es' : ''})
+                    </h4>
+                    <p className="text-xs text-emerald-800">
+                      Export any class/section template below. Every sheet already includes student details (Roll #, GR #, Name, Father Name), allowed subjects, and auto-calculating Total, Percentage & Grade columns.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setJustCreatedExams([])}
+                  className="p-1 text-emerald-700 hover:bg-emerald-100 rounded-lg"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {justCreatedExams.map((ex) => {
+                  const clsObj = classes.find((c) => c.id === ex.classId);
+                  if (!clsObj) return null;
+                  const availableSecList =
+                    ex.sectionId === 'ALL' ? clsObj.sections : [ex.sectionId];
+                  const activeSec =
+                    templateSectionByExam[ex.id] ||
+                    (ex.sectionId === 'ALL' ? availableSecList[0] || 'A' : ex.sectionId);
+                  return (
+                    <div
+                      key={ex.id}
+                      className="bg-white border border-emerald-200 rounded-xl p-3 flex flex-col justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900">
+                          {clsObj.name} — {ex.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {ex.subjects.length} Subjects • Grand Total: {ex.totalExamMarks}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={activeSec}
+                          onChange={(e) =>
+                            setTemplateSectionByExam((prev) => ({
+                              ...prev,
+                              [ex.id]: e.target.value,
+                            }))
+                          }
+                          className="p-1.5 rounded-lg border border-slate-300 bg-slate-50 font-semibold text-slate-800 text-[11px]"
+                        >
+                          {availableSecList.map((sec) => (
+                            <option key={sec} value={sec}>
+                              Section {sec}
+                            </option>
+                          ))}
+                          {ex.sectionId === 'ALL' && availableSecList.length > 1 && (
+                            <option value="ALL">All Sections (Multi-Sheet)</option>
+                          )}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadExamTemplate(ex, clsObj.id, activeSec)}
+                          className="flex-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg text-[11px] flex items-center justify-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Export Template</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Existing Configured Examinations List */}
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
             <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1508,13 +1713,14 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                     <th className="py-2.5 px-3 text-center">Subjects</th>
                     <th className="py-2.5 px-3 text-center">Total Exam Marks</th>
                     <th className="py-2.5 px-3 text-center">Pass %</th>
+                    <th className="py-2.5 px-3">Excel Template</th>
                     <th className="py-2.5 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredConfiguredExams.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
                         No examinations created yet. Use the form above to schedule examinations.
                       </td>
                     </tr>
@@ -1523,6 +1729,12 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                       const cls = classes.find((c) => c.id === ex.classId);
                       const grandTotal =
                         ex.totalExamMarks ?? ex.subjects.reduce((s, p) => s + (Number(p.totalMarks) || 0), 0);
+                      const secChoices =
+                        ex.sectionId === 'ALL' ? cls?.sections || ['A'] : [ex.sectionId];
+                      const chosenSec =
+                        templateSectionByExam[ex.id] ||
+                        (ex.sectionId === 'ALL' ? secChoices[0] || 'A' : ex.sectionId);
+
                       return (
                         <tr key={ex.id} className="hover:bg-slate-50">
                           <td className="py-3 px-3">
@@ -1542,7 +1754,39 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                           <td className="py-3 px-3 text-center font-mono font-bold text-emerald-700">
                             {ex.passingPercentage ?? 60}%
                           </td>
-                          <td className="py-3 px-3 text-right space-x-2">
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-1">
+                              <select
+                                value={chosenSec}
+                                onChange={(e) =>
+                                  setTemplateSectionByExam((prev) => ({
+                                    ...prev,
+                                    [ex.id]: e.target.value,
+                                  }))
+                                }
+                                className="p-1 rounded border border-slate-300 bg-white text-[11px] font-semibold text-slate-700"
+                              >
+                                {secChoices.map((sec) => (
+                                  <option key={sec} value={sec}>
+                                    Sec {sec}
+                                  </option>
+                                ))}
+                                {ex.sectionId === 'ALL' && secChoices.length > 1 && (
+                                  <option value="ALL">All Secs</option>
+                                )}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadExamTemplate(ex, ex.classId, chosenSec)}
+                                title="Download Excel Marks Template"
+                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg font-bold text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Template</span>
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-right space-x-2 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => {
@@ -1578,6 +1822,204 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Excel Marks Import Modal */}
+      {isImportModalOpen && currentExam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+              <div className="flex items-center gap-3">
+                <span className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">
+                  <FileSpreadsheet className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Bulk Import Exam Marks from Excel (.xlsx)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {currentExam.name} • {selectedClass?.name} - Section {selectedSectionId} • {examSubjectsList.length} Allowed Subjects
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsImportModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-emerald-50 border border-emerald-200">
+                <div>
+                  <div className="font-bold text-emerald-950">
+                    Step 1: Need the template for {selectedClass?.name} - Section {selectedSectionId}?
+                  </div>
+                  <div className="text-[11px] text-emerald-800 mt-0.5">
+                    Includes all active students, Roll #, Admission #, Father Name, allowed subjects, and auto-calculated Total, Percentage & Grade.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadExamTemplate(currentExam, selectedClassId, selectedSectionId)}
+                  className="px-3.5 py-2 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold rounded-xl flex items-center gap-1.5 shrink-0 shadow-xs"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download Section Template</span>
+                </button>
+              </div>
+
+              <div className="p-5 rounded-xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 text-center space-y-2">
+                <div className="font-bold text-slate-800 text-sm">
+                  Step 2: Upload Filled Exam Marks Excel File (.xlsx)
+                </div>
+                <p className="text-[11px] text-slate-500 max-w-lg mx-auto">
+                  All filled subject marks for {selectedClass?.name} - Section {selectedSectionId} will be validated and imported together in one click.
+                </p>
+                <div className="pt-1">
+                  <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl cursor-pointer shadow-xs transition-colors">
+                    <Upload className="w-4 h-4" />
+                    <span>{isParsingImport ? 'Reading Excel File...' : importFileName ? `Replace File (${importFileName})` : 'Select Filled Excel File (.xlsx)'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      disabled={isParsingImport}
+                      onChange={handleExamExcelFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {importParseError && (
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{importParseError}</span>
+                </div>
+              )}
+
+              {importResult && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-bold text-slate-800">
+                        Sheet: <span className="text-indigo-700">{importResult.sheetUsed}</span>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                        {importResult.validStudentsCount} Students Ready
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
+                        {importResult.recordsToSave.length} Subject Mark Entries
+                      </span>
+                      {importResult.errorRowsCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                          {importResult.errorRowsCount} Row(s) Have Errors (Skipped)
+                        </span>
+                      )}
+                    </div>
+                    {importResult.lockedSubjectColumns.length > 0 && (
+                      <span className="text-[11px] text-amber-800 font-semibold">
+                        Locked subjects skipped: {importResult.lockedSubjectColumns.join(', ')}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto max-h-72">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="bg-slate-100 text-slate-600 uppercase font-bold sticky top-0">
+                        <tr>
+                          <th className="py-2 px-2.5">Roll #</th>
+                          <th className="py-2 px-2.5">Student Name</th>
+                          {importResult.matchedSubjectNames.map((subj) => (
+                            <th key={subj} className="py-2 px-2 text-center">
+                              {subj.split(' ')[0]}
+                            </th>
+                          ))}
+                          <th className="py-2 px-2 text-center">Total</th>
+                          <th className="py-2 px-2 text-center">%</th>
+                          <th className="py-2 px-2 text-center">Grade</th>
+                          <th className="py-2 px-2.5">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {importResult.rows.map((row) => (
+                          <tr
+                            key={row.rowNumber}
+                            className={row.errors.length > 0 ? 'bg-rose-50/70' : 'hover:bg-slate-50'}
+                          >
+                            <td className="py-2 px-2.5 font-mono font-bold text-slate-700">
+                              {row.matchedStudent?.rollNo || row.excelRollNo}
+                            </td>
+                            <td className="py-2 px-2.5 font-bold text-slate-900">
+                              {row.matchedStudent?.name || row.excelName}
+                            </td>
+                            {importResult.matchedSubjectNames.map((subj) => {
+                              const cell = row.cells[subj];
+                              return (
+                                <td key={subj} className="py-2 px-2 text-center font-mono">
+                                  {cell?.error ? (
+                                    <span className="text-rose-700 font-bold" title={cell.error}>
+                                      Err
+                                    </span>
+                                  ) : cell?.obtainedMarks !== null && cell?.obtainedMarks !== undefined ? (
+                                    <span className="font-bold text-slate-800">
+                                      {cell.obtainedMarks}/{cell.totalMarks}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-300">-</span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                            <td className="py-2 px-2 text-center font-mono font-bold text-slate-900">
+                              {row.totalMaxEntered > 0 ? `${row.totalObtained}/${row.totalMaxEntered}` : '-'}
+                            </td>
+                            <td className="py-2 px-2 text-center font-mono font-bold">
+                              {row.overallPct !== null ? `${row.overallPct}%` : '-'}
+                            </td>
+                            <td className="py-2 px-2 text-center font-bold">{row.overallGrade}</td>
+                            <td className="py-2 px-2.5">
+                              {row.errors.length > 0 ? (
+                                <span className="text-rose-700 font-bold">{row.errors[0]}</span>
+                              ) : row.enteredSubjectsCount === 0 ? (
+                                <span className="text-slate-400">Blank</span>
+                              ) : (
+                                <span className="text-emerald-700 font-bold">Ready ✓</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsImportModalOpen(false)}
+                className="px-4 py-2 bg-white border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!importResult || importResult.recordsToSave.length === 0}
+                onClick={handleConfirmImportExamMarks}
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5"
+              >
+                <Save className="w-4 h-4" />
+                <span>
+                  Confirm & Save All Marks ({importResult?.recordsToSave.length || 0})
+                </span>
+              </button>
             </div>
           </div>
         </div>

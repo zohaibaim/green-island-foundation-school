@@ -448,6 +448,7 @@ export class StorageService {
     };
     saveItem(STORAGE_KEYS.STUDENTS, students);
     syncStudentsToSupabase([students[idx]]).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.STUDENTS]);
     return students[idx];
   }
 
@@ -683,6 +684,7 @@ export class StorageService {
 
     this.saveMarks(updated);
     syncMarksToSupabase(updated).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.MARKS]);
   }
 
   // Health and Hygiene

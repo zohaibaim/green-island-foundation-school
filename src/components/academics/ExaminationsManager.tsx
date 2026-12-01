@@ -24,6 +24,8 @@ import {
   Upload,
   FileSpreadsheet,
   X,
+  Printer,
+  Eye,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -32,6 +34,14 @@ import {
   parseExamMarksExcelFile,
   ParsedExamWorkbookResult,
 } from '../../utils/examExcelUtils';
+import {
+  computeConsolidatedClassResult,
+  computeSubjectWiseResult,
+  generateClassOrSectionResultPDF,
+  generateSubjectWiseResultPDF,
+  generateStudentResultCardPDF,
+  ConsolidatedStudentResult,
+} from '../../utils/examResultReportUtils';
 
 type PaperConfig = {
   subjectName: string;
@@ -162,11 +172,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     return subjects[0]?.name || 'Mathematics';
   }, [teacherShortcuts, currentUser, subjects]);
 
-  const [activeView, setActiveView] = useState<'subject_entry' | 'consolidated_sheet' | 'create_exams'>(
-    'subject_entry'
-  );
+  const [activeView, setActiveView] = useState<
+    'subject_entry' | 'consolidated_sheet' | 'result_preview' | 'create_exams'
+  >('subject_entry');
   const [selectedClassId, setSelectedClassId] = useState<string>(initialClassId);
   const [selectedSectionId, setSelectedSectionId] = useState<string>(initialSectionId);
+  const [resultSectionScope, setResultSectionScope] = useState<string>('ALL');
+  const [resultSubjectFilter, setResultSubjectFilter] = useState<string>('ALL');
+  const [resultSortMode, setResultSortMode] = useState<'roll' | 'rank'>('roll');
+  const [previewStudentCard, setPreviewStudentCard] = useState<ConsolidatedStudentResult | null>(null);
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [selectedSubject, setSelectedSubject] = useState<string>(initialSubject);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
@@ -188,14 +202,18 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     if (cls && cls.sections.length > 0 && !cls.sections.includes(selectedSectionId)) {
       setSelectedSectionId(cls.sections[0]);
     }
+    setResultSubjectFilter('ALL');
   };
 
   // Examinations available for selected class & section
   const examsForSelectedClass = useMemo(() => {
-    return allExams.filter(
-      (ex) => ex.classId === selectedClassId && (ex.sectionId === 'ALL' || ex.sectionId === selectedSectionId)
-    );
-  }, [allExams, selectedClassId, selectedSectionId]);
+    return allExams.filter((ex) => {
+      if (ex.classId !== selectedClassId) return false;
+      if (activeView === 'result_preview' && resultSectionScope === 'ALL') return true;
+      const targetSec = activeView === 'result_preview' ? resultSectionScope : selectedSectionId;
+      return ex.sectionId === 'ALL' || ex.sectionId === targetSec;
+    });
+  }, [allExams, selectedClassId, selectedSectionId, activeView, resultSectionScope]);
 
   // Keep selectedExamId valid when class or exams list changes
   useEffect(() => {
@@ -721,10 +739,81 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     }).length;
   }, [targetStudents, marksMap]);
 
+  // Result Preview & Official Report Computations (Class-Wise, Section-Wise, Subject-Wise)
+  const resultPreviewStudents = useMemo(() => {
+    return allStudents.filter((s) => {
+      if (s.classId !== selectedClassId || s.status !== 'Active') return false;
+      if (resultSectionScope !== 'ALL' && s.sectionId !== resultSectionScope) return false;
+      return true;
+    });
+  }, [allStudents, selectedClassId, resultSectionScope]);
+
+  const effectiveResultSubject = useMemo(() => {
+    if (resultSubjectFilter === 'ALL') return 'ALL';
+    return examSubjectsList.some((p) => p.subjectName === resultSubjectFilter)
+      ? resultSubjectFilter
+      : 'ALL';
+  }, [resultSubjectFilter, examSubjectsList]);
+
+  const consolidatedResult = useMemo(() => {
+    if (!currentExam) return null;
+    const computed = computeConsolidatedClassResult(currentExam, resultPreviewStudents, allMarks);
+    const sortedRows =
+      resultSortMode === 'rank'
+        ? [...computed.rows].sort((a, b) => {
+            if (a.rank !== null && b.rank !== null) return a.rank - b.rank;
+            if (a.rank !== null) return -1;
+            if (b.rank !== null) return 1;
+            return a.student.rollNo.localeCompare(b.student.rollNo);
+          })
+        : computed.rows;
+    return { rows: sortedRows, stats: computed.stats };
+  }, [currentExam, resultPreviewStudents, allMarks, resultSortMode]);
+
+  const subjectWiseResult = useMemo(() => {
+    if (!currentExam || effectiveResultSubject === 'ALL') return null;
+    const paper = examSubjectsList.find((p) => p.subjectName === effectiveResultSubject);
+    return computeSubjectWiseResult(
+      currentExam,
+      effectiveResultSubject,
+      paper?.totalMarks || 100,
+      resultPreviewStudents,
+      allMarks
+    );
+  }, [currentExam, effectiveResultSubject, examSubjectsList, resultPreviewStudents, allMarks]);
+
+  const handleDownloadResultPDF = () => {
+    if (!currentExam || !selectedClass) return;
+    const secLabel = resultSectionScope === 'ALL' ? 'All Sections' : `Section ${resultSectionScope}`;
+    if (effectiveResultSubject === 'ALL' && consolidatedResult) {
+      generateClassOrSectionResultPDF(
+        currentExam,
+        selectedClass.name,
+        secLabel,
+        resultSectionScope === 'ALL',
+        consolidatedResult.rows,
+        consolidatedResult.stats,
+        settings
+      );
+    } else if (effectiveResultSubject !== 'ALL' && subjectWiseResult) {
+      const paper = examSubjectsList.find((p) => p.subjectName === effectiveResultSubject);
+      generateSubjectWiseResultPDF(
+        currentExam,
+        selectedClass.name,
+        secLabel,
+        effectiveResultSubject,
+        paper?.totalMarks || 100,
+        subjectWiseResult.rows,
+        subjectWiseResult.stats,
+        settings
+      );
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & Top Navigation Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 no-print">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center space-x-3">
             <span className="p-2.5 bg-emerald-100 text-emerald-800 rounded-xl">
@@ -767,6 +856,22 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               <span>Consolidated Sheet</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                setResultSectionScope('ALL');
+                setActiveView('result_preview');
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                activeView === 'result_preview'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
+              }`}
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Result Preview & Print</span>
+            </button>
+
             {canCreateExams() && (
               <button
                 type="button"
@@ -782,7 +887,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               </button>
             )}
 
-            {activeView !== 'create_exams' && currentExam && (
+            {activeView !== 'create_exams' && activeView !== 'result_preview' && currentExam && (
               <>
                 <button
                   type="button"
@@ -832,6 +937,29 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                 <Download className="w-4 h-4" />
                 <span>Export Result Sheet (.xlsx)</span>
               </button>
+            )}
+
+            {activeView === 'result_preview' && currentExam && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  disabled={resultPreviewStudents.length === 0}
+                  className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 disabled:bg-slate-300 text-white font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Print Report</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadResultPDF}
+                  disabled={resultPreviewStudents.length === 0}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download Official PDF</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -890,17 +1018,32 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
 
             <div>
               <label className="block text-slate-500 mb-1 font-semibold">Section</label>
-              <select
-                value={selectedSectionId}
-                onChange={(e) => setSelectedSectionId(e.target.value)}
-                className="p-2 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-slate-800"
-              >
-                {availableSections.map((sec) => (
-                  <option key={sec} value={sec}>
-                    Section {sec}
-                  </option>
-                ))}
-              </select>
+              {activeView === 'result_preview' ? (
+                <select
+                  value={resultSectionScope}
+                  onChange={(e) => setResultSectionScope(e.target.value)}
+                  className="p-2 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-slate-800"
+                >
+                  <option value="ALL">All Sections (Class-Wise)</option>
+                  {availableSections.map((sec) => (
+                    <option key={sec} value={sec}>
+                      Section {sec}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  value={selectedSectionId}
+                  onChange={(e) => setSelectedSectionId(e.target.value)}
+                  className="p-2 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-slate-800"
+                >
+                  {availableSections.map((sec) => (
+                    <option key={sec} value={sec}>
+                      Section {sec}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="min-w-[220px]">
@@ -953,9 +1096,46 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               </div>
             )}
 
+            {activeView === 'result_preview' && currentExam && (
+              <>
+                <div className="min-w-[210px]">
+                  <label className="block text-slate-500 mb-1 font-semibold">Subject Result Scope</label>
+                  <select
+                    value={effectiveResultSubject}
+                    onChange={(e) => setResultSubjectFilter(e.target.value)}
+                    className="w-full p-2 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-emerald-800"
+                  >
+                    <option value="ALL">All Subjects (Full Class/Section Result)</option>
+                    {examSubjectsList.map((paper) => (
+                      <option key={paper.subjectName} value={paper.subjectName}>
+                        Subject Only: {paper.subjectName} (/{paper.totalMarks})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {effectiveResultSubject === 'ALL' && (
+                  <div>
+                    <label className="block text-slate-500 mb-1 font-semibold">Order By</label>
+                    <select
+                      value={resultSortMode}
+                      onChange={(e) => setResultSortMode(e.target.value as 'roll' | 'rank')}
+                      className="p-2 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-slate-800"
+                    >
+                      <option value="roll">Roll Number</option>
+                      <option value="rank">Merit / Position (#1 First)</option>
+                    </select>
+                  </div>
+                )}
+              </>
+            )}
+
             <div className="sm:ml-auto flex items-center gap-3 text-slate-500">
               <span>
-                Students: <strong className="text-slate-800">{targetStudents.length}</strong>
+                Students:{' '}
+                <strong className="text-slate-800">
+                  {activeView === 'result_preview' ? resultPreviewStudents.length : targetStudents.length}
+                </strong>
               </span>
               {activeView === 'subject_entry' && currentExam && (
                 <span>
@@ -1011,9 +1191,24 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         )}
 
         {saveSuccessMsg && (
-          <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs font-semibold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{saveSuccessMsg}</span>
+          <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{saveSuccessMsg}</span>
+            </div>
+            {currentExam && activeView !== 'result_preview' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setResultSectionScope(selectedSectionId);
+                  setActiveView('result_preview');
+                }}
+                className="px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Preview & Print Result →</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1313,6 +1508,354 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* VIEW 2B: CLASS-WISE / SECTION-WISE / SUBJECT-WISE RESULT PREVIEW & PRINTABLE REPORT */}
+      {activeView === 'result_preview' && currentExam && (
+        <div className="space-y-4">
+          {(() => {
+            const activeStats =
+              effectiveResultSubject === 'ALL'
+                ? consolidatedResult?.stats
+                : subjectWiseResult?.stats;
+            const secLabel =
+              resultSectionScope === 'ALL' ? 'All Sections (Class-Wise)' : `Section ${resultSectionScope}`;
+
+            return (
+              <>
+                {/* Live Result Summary KPI Strip */}
+                {activeStats && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 no-print">
+                    <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-xs">
+                      <div className="text-[11px] font-semibold text-slate-500">Total Students</div>
+                      <div className="text-xl font-extrabold text-slate-900 mt-0.5">
+                        {activeStats.totalStudents}
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-xs">
+                      <div className="text-[11px] font-semibold text-slate-500">Marks Entered</div>
+                      <div className="text-xl font-extrabold text-indigo-700 mt-0.5">
+                        {activeStats.appearedCount}
+                      </div>
+                    </div>
+                    <div className="bg-emerald-50 rounded-xl border border-emerald-200 p-3.5 shadow-xs">
+                      <div className="text-[11px] font-semibold text-emerald-800">Passed</div>
+                      <div className="text-xl font-extrabold text-emerald-800 mt-0.5">
+                        {activeStats.passedCount}
+                      </div>
+                    </div>
+                    <div className="bg-rose-50 rounded-xl border border-rose-200 p-3.5 shadow-xs">
+                      <div className="text-[11px] font-semibold text-rose-800">Failed (&lt;{passingPct}%)</div>
+                      <div className="text-xl font-extrabold text-rose-800 mt-0.5">
+                        {activeStats.failedCount}
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-xs">
+                      <div className="text-[11px] font-semibold text-slate-500">Pass Rate / Avg</div>
+                      <div className="text-lg font-extrabold text-slate-900 mt-0.5">
+                        {activeStats.passRatePct !== null ? `${activeStats.passRatePct}%` : '-'}
+                        <span className="text-xs font-semibold text-slate-400 ml-1">
+                          / Avg {activeStats.averagePct !== null ? `${activeStats.averagePct}%` : '-'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="bg-amber-50 rounded-xl border border-amber-200 p-3.5 shadow-xs">
+                      <div className="text-[11px] font-semibold text-amber-800">Top / Highest</div>
+                      <div className="text-xs font-bold text-amber-950 mt-1 truncate" title={activeStats.highestScoreLabel}>
+                        {activeStats.highestScoreLabel}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Official Printable Result Sheet Document */}
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-7 space-y-5">
+                  {/* School Gazette Header */}
+                  <div className="border-b-2 border-emerald-900 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5">
+                      <img
+                        src="/gifs_logo.png"
+                        alt="Green Island Foundation School"
+                        className="h-14 w-auto object-contain shrink-0"
+                      />
+                      <div>
+                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900 uppercase tracking-wide">
+                          {settings.schoolName || 'Green Island Foundation School'}
+                        </h3>
+                        <p className="text-[11px] text-emerald-800 font-bold">
+                          {settings.schoolSubtitle || '(A Project of GIT)'} • {settings.schoolAddress}
+                        </p>
+                        <p className="text-xs font-bold text-slate-700 mt-0.5">
+                          {effectiveResultSubject === 'ALL'
+                            ? `Official Examination Result Gazette — ${currentExam.name}`
+                            : `Subject-Wise Result Report (${effectiveResultSubject}) — ${currentExam.name}`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-slate-600 sm:text-right space-y-0.5">
+                      <div>
+                        Class & Scope: <strong className="text-slate-900">{selectedClass?.name} • {secLabel}</strong>
+                      </div>
+                      <div>
+                        Term: <strong className="text-slate-900">{currentExam.category}</strong> • Date:{' '}
+                        <strong className="font-mono text-slate-900">{currentExam.date}</strong>
+                      </div>
+                      <div>
+                        Passing Criteria: <strong className="text-emerald-800">{passingPct}%</strong> • Academic Year:{' '}
+                        <strong>{currentExam.academicYear}</strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Consolidated Class/Section Result Table (All Subjects) */}
+                  {effectiveResultSubject === 'ALL' && consolidatedResult && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-emerald-900 text-white uppercase font-bold text-[10px]">
+                          <tr>
+                            <th className="py-2.5 px-2 text-center">Rank</th>
+                            <th className="py-2.5 px-2 text-center">Roll #</th>
+                            <th className="py-2.5 px-2.5">Student Name</th>
+                            {resultSectionScope === 'ALL' && (
+                              <th className="py-2.5 px-2 text-center">Sec</th>
+                            )}
+                            {examSubjectsList.map((paper) => (
+                              <th
+                                key={paper.subjectName}
+                                className="py-2.5 px-2 text-center"
+                                title={`${paper.subjectName} (Max: ${paper.totalMarks})`}
+                              >
+                                <div>{paper.subjectName.split(' ')[0]}</div>
+                                <div className="text-[9px] text-emerald-200 font-mono">/{paper.totalMarks}</div>
+                              </th>
+                            ))}
+                            <th className="py-2.5 px-2.5 text-center">Total</th>
+                            <th className="py-2.5 px-2 text-center">%</th>
+                            <th className="py-2.5 px-2 text-center">Grade</th>
+                            <th className="py-2.5 px-2.5 text-center">Result</th>
+                            <th className="py-2.5 px-2 text-right no-print">Card</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {consolidatedResult.rows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={examSubjectsList.length + (resultSectionScope === 'ALL' ? 9 : 8)}
+                                className="py-8 text-center text-slate-400"
+                              >
+                                No active students found in {selectedClass?.name} ({secLabel}).
+                              </td>
+                            </tr>
+                          ) : (
+                            consolidatedResult.rows.map((row) => (
+                              <tr
+                                key={row.student.id}
+                                className="hover:bg-slate-50 transition-colors cursor-pointer"
+                                onClick={() => setPreviewStudentCard(row)}
+                              >
+                                <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-700">
+                                  {row.rank ? (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                        row.rank <= 3
+                                          ? 'bg-amber-100 text-amber-900 font-extrabold'
+                                          : 'text-slate-600'
+                                      }`}
+                                    >
+                                      #{row.rank}
+                                    </span>
+                                  ) : (
+                                    '-'
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-700">
+                                  {row.student.rollNo}
+                                </td>
+                                <td className="py-2.5 px-2.5">
+                                  <div className="font-bold text-slate-900">{row.student.name}</div>
+                                  <div className="text-[10px] text-slate-400">{row.student.admissionNo}</div>
+                                </td>
+                                {resultSectionScope === 'ALL' && (
+                                  <td className="py-2.5 px-2 text-center font-semibold text-slate-700">
+                                    {row.student.sectionId}
+                                  </td>
+                                )}
+                                {examSubjectsList.map((paper) => {
+                                  const m = row.subjectMarks[paper.subjectName];
+                                  if (m && m.obtainedMarks !== null) {
+                                    return (
+                                      <td key={paper.subjectName} className="py-2.5 px-2 text-center font-mono">
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                                            m.isLow
+                                              ? 'bg-rose-100 text-rose-800'
+                                              : 'bg-slate-100 text-slate-800'
+                                          }`}
+                                        >
+                                          {m.obtainedMarks}
+                                        </span>
+                                      </td>
+                                    );
+                                  }
+                                  return (
+                                    <td key={paper.subjectName} className="py-2.5 px-2 text-center text-slate-300">
+                                      -
+                                    </td>
+                                  );
+                                })}
+                                <td className="py-2.5 px-2.5 text-center font-mono font-bold text-slate-900">
+                                  {row.hasAnyMark ? `${row.totalObtained}/${row.totalMaxEntered}` : '-'}
+                                </td>
+                                <td className="py-2.5 px-2 text-center font-mono font-bold">
+                                  {row.percentage !== null ? (
+                                    <span className={row.percentage < passingPct ? 'text-rose-600' : 'text-emerald-700'}>
+                                      {row.percentage}%
+                                    </span>
+                                  ) : (
+                                    '-'
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[11px] ${
+                                      calculateGrade(row.percentage, passingPct).color
+                                    }`}
+                                  >
+                                    {row.grade}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-2.5 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                                      row.result === 'PASS'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : row.result === 'FAIL'
+                                        ? 'bg-rose-100 text-rose-800'
+                                        : 'bg-slate-100 text-slate-500'
+                                    }`}
+                                  >
+                                    {row.result}
+                                  </span>
+                                </td>
+                                <td
+                                  className="py-2.5 px-2 text-right no-print"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPreviewStudentCard(row);
+                                  }}
+                                >
+                                  <button
+                                    type="button"
+                                    className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded font-bold text-[10px]"
+                                  >
+                                    Card
+                                  </button>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Subject-Wise Result Preview Table */}
+                  {effectiveResultSubject !== 'ALL' && subjectWiseResult && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-emerald-900 text-white uppercase font-bold text-[10px]">
+                          <tr>
+                            <th className="py-2.5 px-3 text-center">Roll #</th>
+                            <th className="py-2.5 px-3">Admission No</th>
+                            <th className="py-2.5 px-3">Student Name</th>
+                            <th className="py-2.5 px-2.5 text-center">Section</th>
+                            <th className="py-2.5 px-3">Father Name</th>
+                            <th className="py-2.5 px-3 text-center">Obtained</th>
+                            <th className="py-2.5 px-3 text-center">Max Marks</th>
+                            <th className="py-2.5 px-3 text-center">Percentage</th>
+                            <th className="py-2.5 px-3 text-center">Grade</th>
+                            <th className="py-2.5 px-3 text-center">Status</th>
+                            <th className="py-2.5 px-3">Remarks</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {subjectWiseResult.rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={11} className="py-8 text-center text-slate-400">
+                                No active students found in {selectedClass?.name} ({secLabel}).
+                              </td>
+                            </tr>
+                          ) : (
+                            subjectWiseResult.rows.map((r) => (
+                              <tr key={r.student.id} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-700">
+                                  {r.student.rollNo}
+                                </td>
+                                <td className="py-2.5 px-3 font-mono text-slate-600">{r.student.admissionNo}</td>
+                                <td className="py-2.5 px-3 font-bold text-slate-900">{r.student.name}</td>
+                                <td className="py-2.5 px-2.5 text-center font-semibold text-slate-700">
+                                  Sec {r.student.sectionId}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">{r.student.fatherName}</td>
+                                <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
+                                  {r.obtainedMarks !== null ? r.obtainedMarks : '-'}
+                                </td>
+                                <td className="py-2.5 px-3 text-center font-mono text-slate-500">{r.maxMarks}</td>
+                                <td className="py-2.5 px-3 text-center font-mono font-bold">
+                                  {r.percentage !== null ? (
+                                    <span className={r.isLow ? 'text-rose-600' : 'text-emerald-700'}>
+                                      {r.percentage}%
+                                    </span>
+                                  ) : (
+                                    '-'
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  <span className={`px-2 py-0.5 rounded text-[11px] ${calculateGrade(r.percentage, passingPct).color}`}>
+                                    {r.grade}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                                      r.result === 'PASS'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : r.result === 'FAIL'
+                                        ? 'bg-rose-100 text-rose-800'
+                                        : 'bg-slate-100 text-slate-500'
+                                    }`}
+                                  >
+                                    {r.result}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600 text-[11px]">{r.remarks || '-'}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Printable Signature Footer */}
+                  <div className="pt-8 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+                    <div>
+                      <div className="border-t border-slate-400 w-44 pt-1 font-semibold">
+                        Class Teacher / Exam Controller
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="border-t border-slate-400 w-44 pt-1 font-semibold">
+                        Principal / Head of School
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -2019,6 +2562,159 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                 <span>
                   Confirm & Save All Marks ({importResult?.recordsToSave.length || 0})
                 </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Individual Student Result Card Preview & Print Modal */}
+      {previewStudentCard && currentExam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 no-print">
+              <div className="flex items-center gap-2">
+                <Award className="w-5 h-5 text-emerald-700" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Student Result Card — {previewStudentCard.student.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewStudentCard(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4 text-xs flex-1">
+              <div className="flex items-start justify-between gap-4 border-b-2 border-emerald-800 pb-4">
+                <div>
+                  <div className="text-base font-extrabold text-slate-900 uppercase">
+                    {settings.schoolName || 'Green Island Foundation School'}
+                  </div>
+                  <div className="text-[11px] text-emerald-800 font-bold">
+                    {currentExam.name} ({currentExam.category}) • Date: {currentExam.date}
+                  </div>
+                  <div className="mt-2 space-y-0.5 text-slate-700">
+                    <div>
+                      Student Name: <strong className="text-slate-900">{previewStudentCard.student.name}</strong>
+                    </div>
+                    <div>
+                      Roll #: <strong>{previewStudentCard.student.rollNo}</strong> • Admission #: <strong>{previewStudentCard.student.admissionNo}</strong>
+                    </div>
+                    <div>
+                      Class: <strong>{previewStudentCard.student.className} - {previewStudentCard.student.sectionName}</strong> • Father: <strong>{previewStudentCard.student.fatherName}</strong>
+                    </div>
+                  </div>
+                </div>
+                {previewStudentCard.student.photoUrl ? (
+                  <img
+                    src={previewStudentCard.student.photoUrl}
+                    alt={previewStudentCard.student.name}
+                    className="w-16 h-20 rounded-xl object-cover border border-slate-300 shrink-0"
+                  />
+                ) : (
+                  <div className="w-16 h-20 rounded-xl bg-emerald-700 text-white flex items-center justify-center font-bold text-xl shrink-0">
+                    {previewStudentCard.student.name.charAt(0)}
+                  </div>
+                )}
+              </div>
+
+              <table className="w-full text-left border border-slate-200 rounded-lg overflow-hidden">
+                <thead className="bg-emerald-900 text-white text-[10px] uppercase">
+                  <tr>
+                    <th className="py-2 px-3">Subject</th>
+                    <th className="py-2 px-2 text-center">Max</th>
+                    <th className="py-2 px-2 text-center">Pass</th>
+                    <th className="py-2 px-2 text-center">Obtained</th>
+                    <th className="py-2 px-2 text-center">%</th>
+                    <th className="py-2 px-2 text-center">Grade</th>
+                    <th className="py-2 px-3 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {examSubjectsList.map((p) => {
+                    const m = previewStudentCard.subjectMarks[p.subjectName];
+                    const has = m && m.obtainedMarks !== null;
+                    return (
+                      <tr key={p.subjectName}>
+                        <td className="py-2 px-3 font-bold text-slate-800">{p.subjectName}</td>
+                        <td className="py-2 px-2 text-center font-mono text-slate-600">{p.totalMarks}</td>
+                        <td className="py-2 px-2 text-center font-mono text-slate-600">{p.passMarks}</td>
+                        <td className="py-2 px-2 text-center font-mono font-bold text-slate-900">
+                          {has ? m.obtainedMarks : '-'}
+                        </td>
+                        <td className="py-2 px-2 text-center font-mono font-bold">
+                          {has && m.percentage !== null ? `${m.percentage}%` : '-'}
+                        </td>
+                        <td className="py-2 px-2 text-center font-bold">{has ? m.grade : 'N/A'}</td>
+                        <td className="py-2 px-3 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              !has
+                                ? 'bg-slate-100 text-slate-500'
+                                : m.isLow
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {!has ? 'PENDING' : m.isLow ? 'FAIL' : 'PASS'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              <div className="p-3.5 rounded-xl bg-slate-100 border border-slate-200 flex flex-wrap items-center justify-between gap-2 font-bold text-slate-900">
+                <span>
+                  Grand Total: {previewStudentCard.totalObtained} / {previewStudentCard.totalMaxEntered || previewStudentCard.examGrandTotal}
+                </span>
+                <span>
+                  Overall %: {previewStudentCard.percentage !== null ? `${previewStudentCard.percentage}%` : 'N/A'}
+                </span>
+                <span>Grade: {previewStudentCard.grade}</span>
+                <span>
+                  Rank: {previewStudentCard.rank ? `#${previewStudentCard.rank} of ${consolidatedResult?.stats.appearedCount || 0}` : 'N/A'}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded text-xs ${
+                    previewStudentCard.result === 'PASS'
+                      ? 'bg-emerald-700 text-white'
+                      : previewStudentCard.result === 'FAIL'
+                      ? 'bg-rose-700 text-white'
+                      : 'bg-slate-300 text-slate-700'
+                  }`}
+                >
+                  {previewStudentCard.result}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 no-print">
+              <button
+                type="button"
+                onClick={() => setPreviewStudentCard(null)}
+                className="px-4 py-2 bg-white border border-slate-300 text-slate-700 font-semibold rounded-xl text-xs"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  generateStudentResultCardPDF(
+                    currentExam,
+                    previewStudentCard,
+                    consolidatedResult?.stats.appearedCount || 0,
+                    settings
+                  )
+                }
+                className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-xs"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Marksheet PDF</span>
               </button>
             </div>
           </div>

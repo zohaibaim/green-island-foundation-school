@@ -784,16 +784,39 @@ export async function syncExaminationsToSupabase(exams: Examination[]): Promise<
   }
 }
 
-export async function deleteExaminationFromSupabase(id: string): Promise<void> {
+export async function deleteExaminationFromSupabase(
+  id: string,
+  examName?: string,
+  examCategory?: string
+): Promise<void> {
   const client = getSupabaseClient();
   if (!client) return;
   markPushStart(PORTAL_STORAGE_KEYS.EXAMINATIONS);
+  markPushStart(PORTAL_STORAGE_KEYS.MARKS);
   try {
+    // Detach student_marks first so ON DELETE CASCADE in Postgres does NOT wipe entered student marks
+    const detachWithMeta = await client
+      .from('student_marks')
+      .update({
+        examination_id: null,
+        exam_name: examName || null,
+        exam_category: examCategory || null,
+      })
+      .eq('examination_id', id);
+
+    if (isMissingColumnError(detachWithMeta.error)) {
+      await client
+        .from('student_marks')
+        .update({ examination_id: null })
+        .eq('examination_id', id);
+    }
+
     await client.from('examinations').delete().eq('id', id);
   } catch (e) {
     console.warn('Failed deleting examination from Supabase:', e);
   } finally {
     markPushEnd(PORTAL_STORAGE_KEYS.EXAMINATIONS);
+    markPushEnd(PORTAL_STORAGE_KEYS.MARKS);
   }
 }
 
@@ -805,38 +828,57 @@ export async function syncMarksToSupabase(marks: StudentMarkRecord[]): Promise<v
   if (!client || !marks || marks.length === 0) return;
   markPushStart(PORTAL_STORAGE_KEYS.MARKS);
   try {
-    const rows = marks.map((m) => ({
-      id: m.id || `mrk-${m.examinationId}-${m.studentId}-${m.subjectName}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-      examination_id: m.examinationId,
-      student_id: m.studentId,
-      student_name: m.studentName,
-      roll_no: String(m.rollNo),
-      class_id: m.classId,
-      section_id: m.sectionId,
-      subject_name: m.subjectName,
-      total_marks: m.totalMarks,
-      obtained_marks: m.obtainedMarks !== null && m.obtainedMarks !== undefined ? m.obtainedMarks : null,
-      percentage: m.percentage !== null && m.percentage !== undefined ? m.percentage : null,
-      grade: m.grade || 'N/A',
-      remarks: m.remarks || null,
-      teacher_id: m.teacherId || null,
-      teacher_name: m.teacherName || null,
-      date: normalizeDate(m.date),
-      edit_history: m.editHistory || [],
-    }));
+    const localExams = readLocalArray<Examination>(PORTAL_STORAGE_KEYS.EXAMINATIONS);
+    const activeExamIds = new Set(localExams.map((e) => e.id));
+
+    const buildRows = (includeExamMetaCols: boolean) =>
+      marks.map((m) => {
+        const hasActiveExam = Boolean(m.examinationId && activeExamIds.has(m.examinationId));
+        const base: Record<string, any> = {
+          id: m.id || `mrk-${m.examinationId || 'archived'}-${m.studentId}-${m.subjectName}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+          examination_id: hasActiveExam ? m.examinationId : null,
+          student_id: m.studentId,
+          student_name: m.studentName,
+          roll_no: String(m.rollNo),
+          class_id: m.classId,
+          section_id: m.sectionId,
+          subject_name: m.subjectName,
+          total_marks: m.totalMarks,
+          obtained_marks: m.obtainedMarks !== null && m.obtainedMarks !== undefined ? m.obtainedMarks : null,
+          percentage: m.percentage !== null && m.percentage !== undefined ? m.percentage : null,
+          grade: m.grade || 'N/A',
+          remarks: m.remarks || null,
+          teacher_id: m.teacherId || null,
+          teacher_name: m.teacherName || null,
+          date: normalizeDate(m.date),
+          edit_history: m.editHistory || [],
+        };
+        if (includeExamMetaCols) {
+          const matchedExam = localExams.find((e) => e.id === m.examinationId);
+          base.exam_name = m.examName || matchedExam?.name || null;
+          base.exam_category = m.examCategory || matchedExam?.category || null;
+        }
+        return base;
+      });
 
     let { error } = await client
       .from('student_marks')
-      .upsert(rows, { onConflict: 'examination_id,student_id,subject_name' });
+      .upsert(buildRows(true), { onConflict: 'id' });
+
+    if (isMissingColumnError(error)) {
+      const retryMeta = await client
+        .from('student_marks')
+        .upsert(buildRows(false), { onConflict: 'id' });
+      error = retryMeta.error;
+    }
 
     if (isForeignKeyError(error)) {
-      const localExams = readLocalArray<Examination>(PORTAL_STORAGE_KEYS.EXAMINATIONS);
       const localStudents = readLocalArray<Student>(PORTAL_STORAGE_KEYS.STUDENTS);
       if (localExams.length > 0) await syncExaminationsToSupabase(localExams);
       if (localStudents.length > 0) await syncStudentsToSupabase(localStudents);
       const retry = await client
         .from('student_marks')
-        .upsert(rows, { onConflict: 'examination_id,student_id,subject_name' });
+        .upsert(buildRows(false), { onConflict: 'id' });
       error = retry.error;
     }
 
@@ -1302,25 +1344,32 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
 
     // 9. Student Marks
     if (!marksRes.error && marksRes.data) {
-      const mappedMarks: StudentMarkRecord[] = marksRes.data.map((m: any) => ({
-        id: m.id,
-        examinationId: m.examination_id,
-        studentId: m.student_id,
-        studentName: m.student_name,
-        rollNo: m.roll_no,
-        classId: m.class_id,
-        sectionId: m.section_id,
-        subjectName: m.subject_name,
-        totalMarks: Number(m.total_marks) || 100,
-        obtainedMarks: m.obtained_marks !== null && m.obtained_marks !== undefined ? Number(m.obtained_marks) : null,
-        percentage: m.percentage !== null && m.percentage !== undefined ? Number(m.percentage) : null,
-        grade: m.grade || 'N/A',
-        remarks: m.remarks || undefined,
-        teacherId: m.teacher_id || 'staff',
-        teacherName: m.teacher_name || 'Teacher',
-        date: m.date,
-        editHistory: Array.isArray(m.edit_history) ? m.edit_history : [],
-      }));
+      const existingLocalMarks = readLocalArray<StudentMarkRecord>(PORTAL_STORAGE_KEYS.MARKS);
+      const localMarkById = new Map(existingLocalMarks.map((lm) => [lm.id, lm]));
+      const mappedMarks: StudentMarkRecord[] = marksRes.data.map((m: any) => {
+        const localPrev = localMarkById.get(m.id);
+        return {
+          id: m.id,
+          examinationId: m.examination_id || localPrev?.examinationId || `archived-${m.date || 'exam'}`,
+          examName: m.exam_name || localPrev?.examName,
+          examCategory: m.exam_category || localPrev?.examCategory,
+          studentId: m.student_id,
+          studentName: m.student_name,
+          rollNo: m.roll_no,
+          classId: m.class_id,
+          sectionId: m.section_id,
+          subjectName: m.subject_name,
+          totalMarks: Number(m.total_marks) || 100,
+          obtainedMarks: m.obtained_marks !== null && m.obtained_marks !== undefined ? Number(m.obtained_marks) : null,
+          percentage: m.percentage !== null && m.percentage !== undefined ? Number(m.percentage) : null,
+          grade: m.grade || 'N/A',
+          remarks: m.remarks || undefined,
+          teacherId: m.teacher_id || 'staff',
+          teacherName: m.teacher_name || 'Teacher',
+          date: m.date,
+          editHistory: Array.isArray(m.edit_history) ? m.edit_history : [],
+        };
+      });
       writeIfChanged(PORTAL_STORAGE_KEYS.MARKS, mappedMarks, changedKeys);
     }
 

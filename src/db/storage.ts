@@ -629,10 +629,29 @@ export class StorageService {
 
   static deleteExamination(id: string): boolean {
     const exams = this.getExaminations();
+    const targetExam = exams.find((e) => e.id === id);
     const filtered = exams.filter((e) => e.id !== id);
     if (filtered.length !== exams.length) {
       saveItem(STORAGE_KEYS.EXAMINATIONS, filtered);
-      deleteExaminationFromSupabase(id).catch(() => {});
+      // Preserve student marks even if the exam configuration is deleted
+      const currentMarks = loadItem<StudentMarkRecord[]>(STORAGE_KEYS.MARKS, INITIAL_MARKS);
+      let marksTagged = false;
+      const preservedMarks = currentMarks.map((m) => {
+        if (m.examinationId === id) {
+          marksTagged = true;
+          return {
+            ...m,
+            examName: m.examName || targetExam?.name || 'Archived Exam',
+            examCategory: m.examCategory || targetExam?.category || 'Exam Marks',
+          };
+        }
+        return m;
+      });
+      if (marksTagged) {
+        saveItem(STORAGE_KEYS.MARKS, preservedMarks);
+      }
+      deleteExaminationFromSupabase(id, targetExam?.name, targetExam?.category).catch(() => {});
+      emitCloudSyncEvent([STORAGE_KEYS.EXAMINATIONS, STORAGE_KEYS.MARKS]);
       return true;
     }
     return false;
@@ -648,35 +667,42 @@ export class StorageService {
 
   static saveBulkMarks(marksRecords: Omit<StudentMarkRecord, 'id'>[]): void {
     const current = this.getMarks();
+    const exams = this.getExaminations();
     const updated = [...current];
 
     marksRecords.forEach((item) => {
+      const linkedExam = exams.find((e) => e.id === item.examinationId);
+      const enrichedItem = {
+        ...item,
+        examName: item.examName || linkedExam?.name,
+        examCategory: item.examCategory || linkedExam?.category,
+      };
       const idx = updated.findIndex(
         (m) =>
-          m.examinationId === item.examinationId &&
-          m.studentId === item.studentId &&
-          m.subjectName === item.subjectName
+          m.examinationId === enrichedItem.examinationId &&
+          m.studentId === enrichedItem.studentId &&
+          m.subjectName === enrichedItem.subjectName
       );
       if (idx !== -1) {
         // Track edit history
         const prev = updated[idx];
         const editHistory = prev.editHistory || [];
-        if (prev.obtainedMarks !== item.obtainedMarks) {
+        if (prev.obtainedMarks !== enrichedItem.obtainedMarks) {
           editHistory.push({
-            editedBy: item.teacherName,
+            editedBy: enrichedItem.teacherName,
             editedAt: new Date().toISOString(),
             previousMarks: prev.obtainedMarks,
-            newMarks: item.obtainedMarks,
+            newMarks: enrichedItem.obtainedMarks,
           });
         }
         updated[idx] = {
-          ...item,
+          ...enrichedItem,
           id: prev.id,
           editHistory,
         };
       } else {
         updated.push({
-          ...item,
+          ...enrichedItem,
           id: 'mrk-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
         });
       }
@@ -1465,10 +1491,12 @@ ALTER TABLE public.examinations ADD COLUMN IF NOT EXISTS passing_percentage INT 
 ALTER TABLE public.examinations ADD COLUMN IF NOT EXISTS total_exam_marks INT DEFAULT 0;
 ALTER TABLE public.examinations ADD COLUMN IF NOT EXISTS created_by TEXT;
 
--- 11. STUDENT MARKS
+-- 11. STUDENT MARKS (ON DELETE SET NULL preserves marks if exam is deleted by mistake)
 CREATE TABLE IF NOT EXISTS public.student_marks (
   id TEXT PRIMARY KEY,
-  examination_id TEXT REFERENCES public.examinations(id) ON DELETE CASCADE,
+  examination_id TEXT REFERENCES public.examinations(id) ON DELETE SET NULL,
+  exam_name TEXT,
+  exam_category TEXT,
   student_id TEXT REFERENCES public.students(id) ON DELETE CASCADE,
   student_name TEXT NOT NULL,
   roll_no TEXT NOT NULL,
@@ -1486,6 +1514,9 @@ CREATE TABLE IF NOT EXISTS public.student_marks (
   edit_history JSONB DEFAULT '[]'::jsonb,
   UNIQUE (examination_id, student_id, subject_name)
 );
+
+ALTER TABLE public.student_marks ADD COLUMN IF NOT EXISTS exam_name TEXT;
+ALTER TABLE public.student_marks ADD COLUMN IF NOT EXISTS exam_category TEXT;
 
 -- 12. PARENT MEETINGS & COMMUNICATION
 CREATE TABLE IF NOT EXISTS public.parent_meetings (

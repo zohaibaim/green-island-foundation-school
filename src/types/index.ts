@@ -191,6 +191,8 @@ export interface Examination {
 export interface StudentMarkRecord {
   id: string;
   examinationId: string;
+  examName?: string;
+  examCategory?: string;
   studentId: string;
   studentName: string;
   rollNo: string;

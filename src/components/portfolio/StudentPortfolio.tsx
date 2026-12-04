@@ -73,9 +73,78 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
   const studentAlerts = useMemo(() => StorageService.getStudentAlerts(student?.id || ''), [student?.id, syncTick]);
   const overallStatus = useMemo(() => StorageService.getStudentStatus(student?.id || ''), [student?.id, syncTick]);
 
+  const exams = useMemo(() => {
+    return StorageService.getExaminations();
+  }, [syncTick]);
+
   const marks = useMemo(() => {
     return StorageService.getMarks().filter((m) => m.studentId === student?.id);
   }, [student?.id, syncTick]);
+
+  const getExamForMark = (examinationId: string) =>
+    exams.find((ex) => ex.id === examinationId);
+
+  const groupMarksByExamCategory = (matcher: (cat: string) => boolean) => {
+    const groups = new Map<
+      string,
+      {
+        exam: { id: string; name: string; category: string; date: string; passingPercentage?: number };
+        records: StudentMarkRecord[];
+      }
+    >();
+
+    marks.forEach((m) => {
+      const activeEx = getExamForMark(m.examinationId);
+      const cat = activeEx?.category || m.examCategory || '';
+      if (!matcher(cat)) return;
+      const key = activeEx?.id || `${m.examinationId}|${m.examName || 'Archived'}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          exam: activeEx || {
+            id: m.examinationId,
+            name: m.examName || 'Archived Examination',
+            category: m.examCategory || 'Exam Marks',
+            date: m.date,
+            passingPercentage: 60,
+          },
+          records: [],
+        });
+      }
+      groups.get(key)!.records.push(m);
+    });
+
+    return Array.from(groups.values());
+  };
+
+  const monthlyExamGroups = useMemo(
+    () => groupMarksByExamCategory((cat) => /monthly/i.test(cat)),
+    [exams, marks]
+  );
+  const weeklyExamGroups = useMemo(
+    () => groupMarksByExamCategory((cat) => /weekly|quiz|class assessment/i.test(cat)),
+    [exams, marks]
+  );
+  const midTermMarks = useMemo(
+    () =>
+      marks.filter((m) =>
+        /mid-term|first term/i.test(getExamForMark(m.examinationId)?.category || m.examCategory || '')
+      ),
+    [exams, marks]
+  );
+  const finalTermMarks = useMemo(
+    () =>
+      marks.filter((m) =>
+        /final/i.test(getExamForMark(m.examinationId)?.category || m.examCategory || '')
+      ),
+    [exams, marks]
+  );
+  const annualExamMarks = useMemo(
+    () =>
+      marks.filter((m) =>
+        /annual/i.test(getExamForMark(m.examinationId)?.category || m.examCategory || '')
+      ),
+    [exams, marks]
+  );
 
   const attendance = useMemo(() => {
     return StorageService.getAttendance()
@@ -732,6 +801,7 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 uppercase font-semibold text-[11px]">
                     <tr>
+                      <th className="py-2.5 px-3">Examination</th>
                       <th className="py-2.5 px-3">Subject Name</th>
                       <th className="py-2.5 px-3">Total Marks</th>
                       <th className="py-2.5 px-3">Obtained Marks</th>
@@ -743,9 +813,18 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {marks.map((m) => {
-                      const isLow = m.percentage !== null && m.percentage < 60;
+                      const ex = getExamForMark(m.examinationId);
+                      const passThreshold = ex?.passingPercentage ?? 60;
+                      const isLow = m.percentage !== null && m.percentage < passThreshold;
                       return (
                         <tr key={m.id} className={isLow ? 'bg-rose-50/50' : 'hover:bg-slate-50'}>
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-slate-800">{ex?.name || m.examName || 'Archived Examination'}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {ex?.category || m.examCategory || 'Exam Marks'} • {ex?.date || m.date}
+                              {!ex && <span className="ml-1 text-amber-600 font-semibold">(Preserved)</span>}
+                            </div>
+                          </td>
                           <td className="py-2.5 px-3 font-semibold text-slate-900">
                             {m.subjectName}
                           </td>
@@ -761,7 +840,7 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                                   : 'bg-emerald-100 text-emerald-800'
                               }`}
                             >
-                              {m.percentage}%
+                              {m.percentage !== null ? `${m.percentage}%` : 'N/A'}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-bold">{m.grade}</td>
@@ -786,24 +865,38 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
             <p className="text-xs text-slate-600">
               Diagnostic monthly tests conducted to identify formative learning gaps before term examinations.
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60">
-                <div className="flex justify-between items-center mb-2">
-                  <span className="font-bold text-slate-900">October Monthly Test</span>
-                  <span className="text-[11px] text-slate-500">2026-10-05</span>
-                </div>
-                <div className="space-y-1.5 text-slate-700">
-                  <div className="flex justify-between">
-                    <span>Mathematics (Total: 25)</span>
-                    <span className="font-bold">18 / 25 (72% - Grade B)</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>English Language (Total: 25)</span>
-                    <span className="font-bold">21 / 25 (84% - Grade A)</span>
-                  </div>
-                </div>
+            {monthlyExamGroups.length === 0 ? (
+              <div className="p-6 text-center text-slate-500 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                No Monthly Assessment Tests or marks recorded yet for this student.
               </div>
-            </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                {monthlyExamGroups.map(({ exam, records }) => (
+                  <div key={exam.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/60">
+                    <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-slate-200/70">
+                      <span className="font-bold text-slate-900">{exam.name}</span>
+                      <span className="text-[11px] font-mono text-slate-500">{exam.date}</span>
+                    </div>
+                    <div className="space-y-1.5 text-slate-700">
+                      {records.map((rec) => {
+                        const isLow = rec.percentage !== null && rec.percentage < (exam.passingPercentage ?? 60);
+                        return (
+                          <div key={rec.id} className="flex justify-between items-center gap-2">
+                            <span>
+                              {rec.subjectName} (Total: {rec.totalMarks})
+                            </span>
+                            <span className={`font-bold ${isLow ? 'text-rose-700' : 'text-slate-900'}`}>
+                              {rec.obtainedMarks ?? '-'} / {rec.totalMarks} (
+                              {rec.percentage !== null ? `${rec.percentage}%` : '-'} - Grade {rec.grade})
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -816,9 +909,38 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
             <p className="text-xs text-slate-500">
               Weekly micro-assessments tracked by subject teachers.
             </p>
-            <div className="p-4 bg-slate-50 rounded-xl text-xs text-slate-600">
-              Weekly quiz evaluation ongoing for Term 1. All records synchronizing from daily classroom entries.
-            </div>
+            {weeklyExamGroups.length === 0 ? (
+              <div className="p-6 text-center text-slate-500 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                No Weekly Quizzes or Class Tests recorded yet for this student.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                {weeklyExamGroups.map(({ exam, records }) => (
+                  <div key={exam.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/60">
+                    <div className="flex justify-between items-center mb-2 pb-1.5 border-b border-slate-200/70">
+                      <span className="font-bold text-slate-900">{exam.name}</span>
+                      <span className="text-[11px] font-mono text-slate-500">{exam.date}</span>
+                    </div>
+                    <div className="space-y-1.5 text-slate-700">
+                      {records.map((rec) => {
+                        const isLow = rec.percentage !== null && rec.percentage < (exam.passingPercentage ?? 60);
+                        return (
+                          <div key={rec.id} className="flex justify-between items-center gap-2">
+                            <span>
+                              {rec.subjectName} (Total: {rec.totalMarks})
+                            </span>
+                            <span className={`font-bold ${isLow ? 'text-rose-700' : 'text-slate-900'}`}>
+                              {rec.obtainedMarks ?? '-'} / {rec.totalMarks} (
+                              {rec.percentage !== null ? `${rec.percentage}%` : '-'} - Grade {rec.grade})
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -830,43 +952,60 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                 Mid-Term Examination Report Card
               </h3>
               <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                Academic Year 2026-2027
+                Academic Year {student.academicYear}
               </span>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 uppercase font-semibold text-[11px]">
-                  <tr>
-                    <th className="py-2 px-3">Subject</th>
-                    <th className="py-2 px-3">Max Marks</th>
-                    <th className="py-2 px-3">Marks Obtained</th>
-                    <th className="py-2 px-3">Percentage</th>
-                    <th className="py-2 px-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {marks.map((m) => (
-                    <tr key={m.id} className={m.percentage && m.percentage < 60 ? 'bg-rose-50' : ''}>
-                      <td className="py-2.5 px-3 font-medium text-slate-900">{m.subjectName}</td>
-                      <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
-                      <td className="py-2.5 px-3 font-bold text-slate-800">{m.obtainedMarks}</td>
-                      <td className="py-2.5 px-3">
-                        <span className={`px-2 py-0.5 rounded font-bold ${m.percentage && m.percentage < 60 ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
-                          {m.percentage}%
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        {m.percentage && m.percentage < 60 ? (
-                          <span className="text-rose-700 font-bold">Needs Improvement (&lt;60%)</span>
-                        ) : (
-                          <span className="text-emerald-700 font-semibold">Passed</span>
-                        )}
-                      </td>
+            {midTermMarks.length === 0 ? (
+              <div className="p-6 text-center text-slate-500 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                No Mid-Term Examination marks recorded yet for this student.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 uppercase font-semibold text-[11px]">
+                    <tr>
+                      <th className="py-2 px-3">Examination</th>
+                      <th className="py-2 px-3">Subject</th>
+                      <th className="py-2 px-3">Max Marks</th>
+                      <th className="py-2 px-3">Marks Obtained</th>
+                      <th className="py-2 px-3">Percentage</th>
+                      <th className="py-2 px-3">Grade</th>
+                      <th className="py-2 px-3">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {midTermMarks.map((m) => {
+                      const ex = getExamForMark(m.examinationId);
+                      const passPct = ex?.passingPercentage ?? 60;
+                      const isLow = m.percentage !== null && m.percentage < passPct;
+                      return (
+                        <tr key={m.id} className={isLow ? 'bg-rose-50' : ''}>
+                          <td className="py-2.5 px-3 text-slate-600">{ex?.name || 'Mid-Term'}</td>
+                          <td className="py-2.5 px-3 font-medium text-slate-900">{m.subjectName}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
+                          <td className="py-2.5 px-3 font-bold text-slate-800">{m.obtainedMarks ?? '-'}</td>
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                              {m.percentage !== null ? `${m.percentage}%` : '-'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-bold">{m.grade}</td>
+                          <td className="py-2.5 px-3">
+                            {m.percentage === null ? (
+                              <span className="text-slate-400 font-semibold">Pending</span>
+                            ) : isLow ? (
+                              <span className="text-rose-700 font-bold">Needs Improvement (&lt;{passPct}%)</span>
+                            ) : (
+                              <span className="text-emerald-700 font-semibold">Passed</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
@@ -876,9 +1015,65 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
             <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider pb-2 border-b border-slate-100">
               {activeTab === 6 ? 'Final-Term Examination Records' : 'Annual Examination & Promotion Status'}
             </h3>
-            <div className="p-6 text-center text-slate-500 bg-slate-50 rounded-xl text-xs">
-              Scheduled for March 2027. Mid-term cumulative performance and continuous daily monitoring will formulate eligibility.
-            </div>
+            {(() => {
+              const targetRows = activeTab === 6 ? finalTermMarks : annualExamMarks;
+              if (targetRows.length === 0) {
+                return (
+                  <div className="p-6 text-center text-slate-500 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                    {activeTab === 6
+                      ? 'No Final-Term Examination marks recorded yet for this student.'
+                      : 'No Annual Examination records logged yet for this student.'}
+                  </div>
+                );
+              }
+              return (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 uppercase font-semibold text-[11px]">
+                      <tr>
+                        <th className="py-2 px-3">Examination</th>
+                        <th className="py-2 px-3">Subject</th>
+                        <th className="py-2 px-3">Max Marks</th>
+                        <th className="py-2 px-3">Marks Obtained</th>
+                        <th className="py-2 px-3">Percentage</th>
+                        <th className="py-2 px-3">Grade</th>
+                        <th className="py-2 px-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {targetRows.map((m) => {
+                        const ex = getExamForMark(m.examinationId);
+                        const passPct = ex?.passingPercentage ?? 60;
+                        const isLow = m.percentage !== null && m.percentage < passPct;
+                        return (
+                          <tr key={m.id} className={isLow ? 'bg-rose-50' : ''}>
+                            <td className="py-2.5 px-3 text-slate-600">{ex?.name || 'Exam'}</td>
+                            <td className="py-2.5 px-3 font-medium text-slate-900">{m.subjectName}</td>
+                            <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
+                            <td className="py-2.5 px-3 font-bold text-slate-800">{m.obtainedMarks ?? '-'}</td>
+                            <td className="py-2.5 px-3">
+                              <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                                {m.percentage !== null ? `${m.percentage}%` : '-'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-bold">{m.grade}</td>
+                            <td className="py-2.5 px-3">
+                              {m.percentage === null ? (
+                                <span className="text-slate-400 font-semibold">Pending</span>
+                              ) : isLow ? (
+                                <span className="text-rose-700 font-bold">Needs Improvement (&lt;{passPct}%)</span>
+                              ) : (
+                                <span className="text-emerald-700 font-semibold">Passed</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </div>
         )}
 

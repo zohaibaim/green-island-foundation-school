@@ -42,6 +42,7 @@ import {
   generateStudentResultCardPDF,
   ConsolidatedStudentResult,
 } from '../../utils/examResultReportUtils';
+import { AdminPasswordConfirmModal } from '../common/AdminPasswordConfirmModal';
 
 type PaperConfig = {
   subjectName: string;
@@ -719,12 +720,21 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     setTimeout(() => setSaveSuccessMsg(''), 6000);
   };
 
-  const handleDeleteExam = (exId: string) => {
+  const [pendingDeleteExam, setPendingDeleteExam] = useState<Examination | null>(null);
+
+  const handleDeleteExam = (ex: Examination) => {
     if (!canCreateExams()) return;
-    StorageService.deleteExamination(exId);
+    setPendingDeleteExam(ex);
+  };
+
+  const handleConfirmDeleteExam = () => {
+    if (!pendingDeleteExam || !canCreateExams()) return;
+    StorageService.deleteExamination(pendingDeleteExam.id);
     setAllExams(StorageService.getExaminations());
-    setSaveSuccessMsg('✓ Examination configuration removed.');
-    setTimeout(() => setSaveSuccessMsg(''), 3500);
+    setAllMarks(StorageService.getMarks());
+    setPendingDeleteExam(null);
+    setSaveSuccessMsg('✓ Examination configuration removed. Previously entered student marks remain safely preserved.');
+    setTimeout(() => setSaveSuccessMsg(''), 5000);
   };
 
   const filteredConfiguredExams = useMemo(() => {
@@ -2352,7 +2362,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteExam(ex.id)}
+                              onClick={() => handleDeleteExam(ex)}
                               className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
                               title="Delete Exam"
                             >
@@ -2720,6 +2730,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
           </div>
         </div>
       )}
+      <AdminPasswordConfirmModal
+        isOpen={Boolean(pendingDeleteExam)}
+        title={`Delete Examination: ${pendingDeleteExam?.name || ''}?`}
+        description={`You are about to remove "${pendingDeleteExam?.name || ''}" (${pendingDeleteExam?.category || ''}) from configured examinations.`}
+        subNote="Student marks already entered for this exam will NOT be deleted and will stay safely preserved in student profiles."
+        confirmYesLabel="Yes, Delete Exam"
+        onConfirm={handleConfirmDeleteExam}
+        onCancel={() => setPendingDeleteExam(null)}
+      />
     </div>
   );
 };

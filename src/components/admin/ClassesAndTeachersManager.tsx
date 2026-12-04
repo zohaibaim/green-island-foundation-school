@@ -31,6 +31,7 @@ import {
   Check,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { AdminPasswordConfirmModal } from '../common/AdminPasswordConfirmModal';
 
 export const ClassesAndTeachersManager: React.FC = () => {
   const { canAccessAdminSettings, currentRole, switchUser, refreshUsers, currentUser } = useAuth();
@@ -58,6 +59,17 @@ export const ClassesAndTeachersManager: React.FC = () => {
   const [wipeAdminEmail, setWipeAdminEmail] = useState('zohaib.aim@gmail.com');
   const [wipeAdminName, setWipeAdminName] = useState('Zohaib (Administrator)');
   const [wipeAdminPassword, setWipeAdminPassword] = useState('Malik@456');
+
+  // 2-Step Admin Password + Yes/No Confirmation State
+  const [pendingAdminAction, setPendingAdminAction] = useState<
+    | { type: 'wipe' }
+    | { type: 'delete_class'; cls: ClassGrade }
+    | { type: 'delete_section'; cls: ClassGrade; sec: string }
+    | { type: 'delete_subject'; subj: Subject }
+    | { type: 'delete_teacher'; user: User }
+    | { type: 'reject_applicant'; user: User }
+    | null
+  >(null);
 
   // Modals state
   const [isClassModalOpen, setIsClassModalOpen] = useState(false);
@@ -119,22 +131,53 @@ export const ClassesAndTeachersManager: React.FC = () => {
       showNotification('Access Denied: Only Administrator has rights to reject staff.', 'error');
       return;
     }
-    if (confirm(`Are you sure you want to decline registration request for ${applicant.name}?`)) {
-      StorageService.rejectUser(applicant.id);
-      setUsers(StorageService.getUsers());
-      refreshUsers();
-      showNotification(`Registration request for "${applicant.name}" was declined and removed.`, 'error');
-    }
+    setPendingAdminAction({ type: 'reject_applicant', user: applicant });
   };
 
-  const handleWipeDatabase = async () => {
-    await StorageService.wipeDatabaseToCleanState(wipeAdminName, wipeAdminEmail, wipeAdminPassword);
-    setClasses(StorageService.getClasses());
-    setSubjects(StorageService.getSubjects());
-    setUsers(StorageService.getUsers());
-    refreshUsers();
+  const handleWipeDatabase = () => {
+    if (!isAdmin) return;
     setIsWipeModalOpen(false);
-    showNotification('Database wiped clean! All practice student portfolios, exam marks, and logs have been cleared.', 'success');
+    setPendingAdminAction({ type: 'wipe' });
+  };
+
+  const handleExecutePendingAdminAction = async () => {
+    if (!pendingAdminAction) return;
+    if (pendingAdminAction.type === 'wipe') {
+      await StorageService.wipeDatabaseToCleanState(wipeAdminName, wipeAdminEmail, wipeAdminPassword);
+      setClasses(StorageService.getClasses());
+      setSubjects(StorageService.getSubjects());
+      setUsers(StorageService.getUsers());
+      refreshUsers();
+      setPendingAdminAction(null);
+      showNotification('Database wiped clean! All practice student portfolios, exam marks, and logs have been cleared.', 'success');
+    } else if (pendingAdminAction.type === 'delete_class') {
+      StorageService.deleteClass(pendingAdminAction.cls.id);
+      setClasses(StorageService.getClasses());
+      setPendingAdminAction(null);
+      showNotification(`Class "${pendingAdminAction.cls.name}" was removed.`);
+    } else if (pendingAdminAction.type === 'delete_section') {
+      StorageService.removeSectionFromClass(pendingAdminAction.cls.id, pendingAdminAction.sec);
+      setClasses(StorageService.getClasses());
+      setPendingAdminAction(null);
+      showNotification(`Section ${pendingAdminAction.sec} removed from ${pendingAdminAction.cls.name}.`);
+    } else if (pendingAdminAction.type === 'delete_subject') {
+      StorageService.deleteSubject(pendingAdminAction.subj.id);
+      setSubjects(StorageService.getSubjects());
+      setPendingAdminAction(null);
+      showNotification(`Subject "${pendingAdminAction.subj.name}" has been deleted.`);
+    } else if (pendingAdminAction.type === 'delete_teacher') {
+      StorageService.deleteUser(pendingAdminAction.user.id);
+      setUsers(StorageService.getUsers());
+      refreshUsers();
+      setPendingAdminAction(null);
+      showNotification(`Staff account for ${pendingAdminAction.user.name} removed.`);
+    } else if (pendingAdminAction.type === 'reject_applicant') {
+      StorageService.rejectUser(pendingAdminAction.user.id);
+      setUsers(StorageService.getUsers());
+      refreshUsers();
+      setPendingAdminAction(null);
+      showNotification(`Registration request for "${pendingAdminAction.user.name}" was declined and removed.`, 'error');
+    }
   };
 
   const handleLoadDemoDataset = () => {
@@ -211,11 +254,7 @@ export const ClassesAndTeachersManager: React.FC = () => {
       showNotification('Access Denied: Only Administrator has rights to remove classes.', 'error');
       return;
     }
-    if (confirm(`Are you sure you want to remove ${cls.name}? Students in this class should be reassigned first.`)) {
-      StorageService.deleteClass(cls.id);
-      setClasses(StorageService.getClasses());
-      showNotification(`Class "${cls.name}" was removed.`);
-    }
+    setPendingAdminAction({ type: 'delete_class', cls });
   };
 
   // -------------------------------------------------------------
@@ -252,11 +291,7 @@ export const ClassesAndTeachersManager: React.FC = () => {
       showNotification('A class must have at least one active section.', 'error');
       return;
     }
-    if (confirm(`Remove Section ${sec} from ${cls.name}?`)) {
-      StorageService.removeSectionFromClass(cls.id, sec);
-      setClasses(StorageService.getClasses());
-      showNotification(`Section ${sec} removed from ${cls.name}.`);
-    }
+    setPendingAdminAction({ type: 'delete_section', cls, sec });
   };
 
   // -------------------------------------------------------------
@@ -305,11 +340,7 @@ export const ClassesAndTeachersManager: React.FC = () => {
       showNotification('Access Denied: Only Administrator has rights to remove subjects.', 'error');
       return;
     }
-    if (confirm(`Are you sure you want to delete subject "${subj.name}" (${subj.code})?`)) {
-      StorageService.deleteSubject(subj.id);
-      setSubjects(StorageService.getSubjects());
-      showNotification(`Subject "${subj.name}" has been deleted.`);
-    }
+    setPendingAdminAction({ type: 'delete_subject', subj });
   };
 
   // -------------------------------------------------------------
@@ -514,12 +545,7 @@ export const ClassesAndTeachersManager: React.FC = () => {
       showNotification('Cannot remove the primary Administrator account.', 'error');
       return;
     }
-    if (confirm(`Are you sure you want to delete account for ${u.name}?`)) {
-      StorageService.deleteUser(u.id);
-      setUsers(StorageService.getUsers());
-      refreshUsers();
-      showNotification(`Staff account for ${u.name} removed.`);
-    }
+    setPendingAdminAction({ type: 'delete_teacher', user: u });
   };
 
   // -------------------------------------------------------------
@@ -2099,6 +2125,42 @@ export const ClassesAndTeachersManager: React.FC = () => {
           </div>
         </div>
       )}
+      <AdminPasswordConfirmModal
+        isOpen={Boolean(pendingAdminAction)}
+        title={
+          pendingAdminAction?.type === 'wipe'
+            ? 'Wipe Entire Database to Clean State?'
+            : pendingAdminAction?.type === 'delete_class'
+            ? `Delete Class: ${pendingAdminAction.cls.name}?`
+            : pendingAdminAction?.type === 'delete_section'
+            ? `Remove Section ${pendingAdminAction.sec} from ${pendingAdminAction.cls.name}?`
+            : pendingAdminAction?.type === 'delete_subject'
+            ? `Delete Subject: ${pendingAdminAction.subj.name}?`
+            : pendingAdminAction?.type === 'delete_teacher'
+            ? `Delete Staff Account: ${pendingAdminAction.user.name}?`
+            : pendingAdminAction?.type === 'reject_applicant'
+            ? `Decline Staff Application: ${pendingAdminAction.user.name}?`
+            : 'Confirm Admin Action'
+        }
+        description={
+          pendingAdminAction?.type === 'wipe'
+            ? 'This will permanently delete all student portfolios, attendance registers, exam marks, complaints, and parent meetings across both local portal and Supabase cloud.'
+            : pendingAdminAction?.type === 'delete_class'
+            ? `Are you sure you want to delete "${pendingAdminAction.cls.name}"? Students in this class should be reassigned first.`
+            : pendingAdminAction?.type === 'delete_section'
+            ? `Are you sure you want to remove Section "${pendingAdminAction.sec}" from "${pendingAdminAction.cls.name}"?`
+            : pendingAdminAction?.type === 'delete_subject'
+            ? `Are you sure you want to delete subject "${pendingAdminAction.subj.name}" (${pendingAdminAction.subj.code})?`
+            : pendingAdminAction?.type === 'delete_teacher'
+            ? `Are you sure you want to delete staff account for "${pendingAdminAction.user.name}"?`
+            : pendingAdminAction?.type === 'reject_applicant'
+            ? `Are you sure you want to decline and remove registration request for "${pendingAdminAction.user.name}"?`
+            : ''
+        }
+        confirmYesLabel="Yes, Confirm Delete"
+        onConfirm={handleExecutePendingAdminAction}
+        onCancel={() => setPendingAdminAction(null)}
+      />
     </div>
   );
 };

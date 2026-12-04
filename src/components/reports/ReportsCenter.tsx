@@ -9,6 +9,8 @@ import {
   Sparkles,
   CheckCircle2,
   User,
+  Search,
+  X,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -22,6 +24,8 @@ import {
 import { buildNonExamReportData } from '../../utils/schoolReportsBuilder';
 
 const REPORT_TYPES = [
+  { id: 1, name: 'Complete Student Profiles Report (Overall / Class / Individual)', category: 'Student Profiles & Communication' },
+  { id: 17, name: 'Parent Meeting & Follow-Up Report', category: 'Student Profiles & Communication' },
   { id: 2, name: 'Monthly Academic Report', category: 'Academic & Exam Results' },
   { id: 3, name: 'Weekly Test Report', category: 'Academic & Exam Results' },
   { id: 4, name: 'First Term Examination Report', category: 'Academic & Exam Results' },
@@ -43,16 +47,14 @@ const REPORT_TYPES = [
   { id: 21, name: 'Hygiene and Uniform Inspection Report', category: 'Daily Monitoring' },
   { id: 22, name: 'Teacher Observation & Feedback Report', category: 'Daily Monitoring' },
   { id: 23, name: 'Daily Activity & Co-Curricular Report', category: 'Daily Monitoring' },
-  { id: 17, name: 'Parent Meeting & Follow-Up Report', category: 'Communication & Individual' },
-  { id: 1, name: 'Complete Individual Student Portfolio', category: 'Communication & Individual' },
 ];
 
 const REPORT_CATEGORIES = [
+  'Student Profiles & Communication',
   'Academic & Exam Results',
   'Attendance Reports',
   'Alerts & Discipline',
   'Daily Monitoring',
-  'Communication & Individual',
 ];
 
 export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> = ({
@@ -71,12 +73,14 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
 
   const reportSheetRef = useRef<HTMLDivElement>(null);
 
-  const [selectedReportId, setSelectedReportId] = useState<number>(18);
-  const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || 'ALL');
+  const [selectedReportId, setSelectedReportId] = useState<number>(1);
+  const [selectedClassId, setSelectedClassId] = useState<string>('ALL');
   const [selectedSectionId, setSelectedSectionId] = useState<string>('ALL');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>('ALL');
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(students[0]?.id || '');
+  const [studentSearchText, setStudentSearchText] = useState<string>('');
+  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [showStudentDropdown, setShowStudentDropdown] = useState<boolean>(false);
   const [dateFilter, setDateFilter] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>(() => new Date().toISOString().slice(0, 7));
   const [generatedNotice, setGeneratedNotice] = useState<string>('');
@@ -87,12 +91,20 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   const needsMonthFilter = selectedReportId === 11;
   const supportsSubjectFilter = isExamResultReport || [9, 16, 23].includes(selectedReportId);
 
-  // For exam result reports, if 'ALL' class is selected, automatically resolve to first class that has exams (or first class)
+  const directLookupStudent = useMemo(() => {
+    if (selectedStudentId) return students.find((s) => s.id === selectedStudentId) || null;
+    const q = studentSearchText.trim().toLowerCase();
+    if (!q) return null;
+    return students.find((s) => s.admissionNo.trim().toLowerCase() === q) || null;
+  }, [selectedStudentId, studentSearchText, students]);
+
+  // For exam result reports, if 'ALL' class is selected, resolve to matched student's class or first class with exams
   const effectiveClassIdForExam = useMemo(() => {
     if (selectedClassId !== 'ALL') return selectedClassId;
+    if (directLookupStudent) return directLookupStudent.classId;
     if (exams.length > 0) return exams[0].classId;
     return classes[0]?.id || '';
-  }, [selectedClassId, exams, classes]);
+  }, [selectedClassId, directLookupStudent, exams, classes]);
 
   const selClass =
     (isExamResultReport
@@ -112,11 +124,46 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     });
   }, [students, isExamResultReport, effectiveClassIdForExam, selectedClassId, selectedSectionId]);
 
-  const targetStudent =
-    scopedStudents.find((s) => s.id === selectedStudentId) ||
-    students.find((s) => s.id === selectedStudentId) ||
-    scopedStudents[0] ||
-    students[0];
+  // Blank by default: ONLY resolves a specific student when selected OR exact Admission No / unique scoped Roll No is entered
+  const matchedStudent = useMemo(() => {
+    if (selectedStudentId) {
+      return students.find((s) => s.id === selectedStudentId) || null;
+    }
+    const q = studentSearchText.trim().toLowerCase();
+    if (!q) return null;
+
+    // Exact Admission No match across school
+    const exactAdm = students.find((s) => s.admissionNo.trim().toLowerCase() === q);
+    if (exactAdm) return exactAdm;
+
+    // Exact Roll No match when a single section or single match in current scope
+    const rollMatches = scopedStudents.filter((s) => s.rollNo.trim().toLowerCase() === q);
+    if (rollMatches.length === 1) return rollMatches[0];
+
+    return null;
+  }, [selectedStudentId, studentSearchText, students, scopedStudents]);
+
+  const studentSuggestions = useMemo(() => {
+    const q = studentSearchText.trim().toLowerCase();
+    if (!q) return scopedStudents.slice(0, 12);
+    const inScope = scopedStudents.filter(
+      (s) =>
+        s.admissionNo.toLowerCase().includes(q) ||
+        s.rollNo.toLowerCase().includes(q) ||
+        s.name.toLowerCase().includes(q) ||
+        s.fatherName.toLowerCase().includes(q)
+    );
+    if (inScope.length > 0) return inScope.slice(0, 12);
+    // Fallback to all students if user typed an admission number or name from another class
+    return students
+      .filter(
+        (s) =>
+          s.admissionNo.toLowerCase().includes(q) ||
+          s.rollNo.toLowerCase().includes(q) ||
+          s.name.toLowerCase().includes(q)
+      )
+      .slice(0, 12);
+  }, [studentSearchText, scopedStudents, students]);
 
   const classExams = useMemo(() => {
     return exams.filter((ex) => {
@@ -161,14 +208,18 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
 
   const consolidatedPreview = useMemo(() => {
     if (!activeExam) return null;
-    const activeScoped = scopedStudents.filter((s) => s.status === 'Active');
+    const activeScoped = matchedStudent
+      ? [matchedStudent]
+      : scopedStudents.filter((s) => s.status === 'Active');
     return computeConsolidatedClassResult(activeExam, activeScoped, marks);
-  }, [activeExam, scopedStudents, marks]);
+  }, [activeExam, scopedStudents, matchedStudent, marks]);
 
   const subjectPreview = useMemo(() => {
     if (!activeExam || effectiveSubject === 'ALL') return null;
     const paper = examPapers.find((p) => p.subjectName === effectiveSubject);
-    const activeScoped = scopedStudents.filter((s) => s.status === 'Active');
+    const activeScoped = matchedStudent
+      ? [matchedStudent]
+      : scopedStudents.filter((s) => s.status === 'Active');
     return computeSubjectWiseResult(
       activeExam,
       effectiveSubject,
@@ -176,7 +227,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
       activeScoped,
       marks
     );
-  }, [activeExam, effectiveSubject, examPapers, scopedStudents, marks]);
+  }, [activeExam, effectiveSubject, examPapers, scopedStudents, matchedStudent, marks]);
 
   const genericReportData = useMemo(() => {
     if (isExamResultReport) return null;
@@ -184,7 +235,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
       reportId: selectedReportId,
       classId: selectedClassId,
       sectionId: selectedSectionId,
-      studentId: targetStudent?.id || '',
+      studentId: matchedStudent?.id || '',
       dateFilter,
       monthFilter,
       subjectFilter: selectedSubjectFilter,
@@ -194,7 +245,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     selectedReportId,
     selectedClassId,
     selectedSectionId,
-    targetStudent?.id,
+    matchedStudent?.id,
     dateFilter,
     monthFilter,
     selectedSubjectFilter,
@@ -220,7 +271,11 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   // PDF Generator using jsPDF and autoTable
   const handleGeneratePDF = () => {
     if (isExamResultReport && activeExam && selClass) {
-      const secLabel = selectedSectionId === 'ALL' ? 'All Sections' : `Section ${selectedSectionId}`;
+      const secLabel = matchedStudent
+        ? `${matchedStudent.name} (Adm: ${matchedStudent.admissionNo})`
+        : selectedSectionId === 'ALL'
+        ? 'All Sections'
+        : `Section ${selectedSectionId}`;
       if (effectiveSubject !== 'ALL' && subjectPreview) {
         const paper = examPapers.find((p) => p.subjectName === effectiveSubject);
         generateSubjectWiseResultPDF(
@@ -278,17 +333,19 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
 
     const scopeText = `${selClass ? selClass.name : 'All Classes'} • ${
       selectedSectionId === 'ALL' ? 'All Sections' : `Section ${selectedSectionId}`
-    }`;
+    }${matchedStudent ? ` • Student: ${matchedStudent.name} (${matchedStudent.admissionNo})` : ' • Overall'}`;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(100, 116, 139);
     doc.text(`Scope: ${scopeText} | Academic Year: ${settings.academicYear} | Issued: ${new Date().toLocaleDateString()}`, 14, 43);
 
-    if (selectedReportId === 1 && targetStudent) {
-      if (targetStudent.photoUrl && targetStudent.photoUrl.startsWith('data:image/')) {
+    const hasIndividualHeader = selectedReportId === 1 && Boolean(matchedStudent);
+
+    if (hasIndividualHeader && matchedStudent) {
+      if (matchedStudent.photoUrl && matchedStudent.photoUrl.startsWith('data:image/')) {
         try {
-          const fmt = targetStudent.photoUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
-          doc.addImage(targetStudent.photoUrl, fmt, pageWidth - 36, 32, 22, 27.5);
+          const fmt = matchedStudent.photoUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+          doc.addImage(matchedStudent.photoUrl, fmt, pageWidth - 36, 32, 22, 27.5);
         } catch {
           // ignore if unsupported format
         }
@@ -296,13 +353,13 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(15, 23, 42);
       doc.text(
-        `Student: ${targetStudent.name} (Roll #${targetStudent.rollNo} • Adm: ${targetStudent.admissionNo})`,
+        `Student: ${matchedStudent.name} (Roll #${matchedStudent.rollNo} • Adm: ${matchedStudent.admissionNo})`,
         14,
         50
       );
       doc.setFont('helvetica', 'normal');
       doc.text(
-        `Class: ${targetStudent.className} - ${targetStudent.sectionName} | Father: ${targetStudent.fatherName} (${targetStudent.parentContact})`,
+        `Class: ${matchedStudent.className} - ${matchedStudent.sectionName} | Father: ${matchedStudent.fatherName} (${matchedStudent.parentContact})`,
         14,
         55
       );
@@ -312,7 +369,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     const tableBody = genericReportData ? genericReportData.rows : [];
 
     autoTable(doc, {
-      startY: selectedReportId === 1 ? 62 : 48,
+      startY: hasIndividualHeader ? 62 : 48,
       head: tableHead,
       body: tableBody.length > 0 ? tableBody : [['No records found for selected filters.']],
       theme: 'grid',
@@ -389,6 +446,58 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
       return;
     }
 
+    // For Overall / Class-Wise / Section-Wise Student Profiles Report (#1 without single student), export complete profile columns
+    if (selectedReportId === 1 && !matchedStudent) {
+      const allAttendance = StorageService.getAttendance();
+      const sortedProfiles = [...scopedStudents].sort(
+        (a, b) =>
+          a.className.localeCompare(b.className, undefined, { numeric: true }) ||
+          a.sectionId.localeCompare(b.sectionId) ||
+          a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+      );
+      const profileRows = sortedProfiles.map((s) => {
+        const sAtt = allAttendance.filter((a) => a.studentId === s.id);
+        const pres = sAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
+        const attPct = sAtt.length > 0 ? `${Math.round((pres / sAtt.length) * 100)}%` : 'No Logs';
+        const sAlerts = StorageService.getStudentAlerts(s.id);
+        return {
+          'Roll No': s.rollNo,
+          'Admission No': s.admissionNo,
+          'Student Name': s.name,
+          "Father's Name": s.fatherName,
+          "Mother's Name": s.motherName || '',
+          Guardian: s.guardianName || '',
+          Class: s.className,
+          Section: s.sectionId,
+          Gender: s.gender,
+          DOB: s.dob || '',
+          'Admission Date': s.admissionDate || '',
+          'Academic Year': s.academicYear,
+          'Parent Contact': s.parentContact,
+          'Alternative Contact': s.alternativeContact || '',
+          'Emergency Contact': s.emergencyContact || '',
+          Address: s.address || '',
+          'Previous School': s.previousSchool || '',
+          'Medical Info': s.medicalInfo || '',
+          'Special Needs': s.specialEducationalNeeds || '',
+          Remarks: s.remarks || '',
+          'Attendance %': attPct,
+          'Active Alerts': sAlerts.length,
+          Status: s.status,
+        };
+      });
+      const worksheet = XLSX.utils.json_to_sheet(
+        profileRows.length > 0 ? profileRows : [{ Notice: 'No student profiles in selected scope.' }]
+      );
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Student_Profiles');
+      const scopeTag = `${selClass ? selClass.name.replace(/\s+/g, '_') : 'Overall_School'}_${
+        selectedSectionId === 'ALL' ? 'All_Sections' : `Sec_${selectedSectionId}`
+      }`;
+      XLSX.writeFile(workbook, `GIFS_Student_Profiles_${scopeTag}.xlsx`);
+      return;
+    }
+
     if (genericReportData) {
       const data = genericReportData.rows.map((row) => {
         const obj: Record<string, string | number> = {};
@@ -408,7 +517,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
 
   const scopeLabel = `${selClass ? selClass.name : 'All Classes (School-Wide)'} • ${
     selectedSectionId === 'ALL' ? 'All Sections' : `Section ${selectedSectionId}`
-  }`;
+  }${matchedStudent ? ` • Student: ${matchedStudent.name} (${matchedStudent.admissionNo})` : ' • Overall'}`;
 
   return (
     <div className="space-y-6">
@@ -496,9 +605,14 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
             <select
               value={isExamResultReport ? effectiveClassIdForExam : selectedClassId}
               onChange={(e) => {
-                setSelectedClassId(e.target.value);
+                const nextClassId = e.target.value;
+                setSelectedClassId(nextClassId);
                 setSelectedSectionId('ALL');
                 setSelectedExamId('');
+                if (nextClassId !== 'ALL' && matchedStudent && matchedStudent.classId !== nextClassId) {
+                  setSelectedStudentId('');
+                  setStudentSearchText('');
+                }
               }}
               className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-medium"
             >
@@ -515,7 +629,14 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
             <label className="block text-slate-500 mb-1 font-semibold">3. Filter Section</label>
             <select
               value={selectedSectionId}
-              onChange={(e) => setSelectedSectionId(e.target.value)}
+              onChange={(e) => {
+                const nextSec = e.target.value;
+                setSelectedSectionId(nextSec);
+                if (nextSec !== 'ALL' && matchedStudent && matchedStudent.sectionId !== nextSec) {
+                  setSelectedStudentId('');
+                  setStudentSearchText('');
+                }
+              }}
               className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-medium"
             >
               <option value="ALL">All Sections (Class-Wise)</option>
@@ -573,26 +694,106 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
             </div>
           )}
 
-          {selectedReportId === 1 && (
-            <div>
-              <label className="block text-slate-500 mb-1 font-semibold">4. Select Student</label>
-              <select
-                value={targetStudent?.id || ''}
-                onChange={(e) => setSelectedStudentId(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-medium"
-              >
-                {scopedStudents.length === 0 ? (
-                  <option value="">No Students in Scope</option>
+          <div className="relative sm:col-span-2 lg:col-span-1">
+            <label className="block text-slate-600 mb-1 font-semibold">
+              Specific Student (Optional — Blank = Overall)
+            </label>
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={studentSearchText}
+                onFocus={() => setShowStudentDropdown(true)}
+                onBlur={() => setTimeout(() => setShowStudentDropdown(false), 180)}
+                onChange={(e) => {
+                  setStudentSearchText(e.target.value);
+                  setSelectedStudentId('');
+                  setShowStudentDropdown(true);
+                }}
+                placeholder="Type Admission No, Roll #, or Name..."
+                className={`w-full pl-8 pr-8 py-2.5 rounded-xl border text-xs outline-none transition-colors ${
+                  matchedStudent
+                    ? 'border-emerald-500 bg-emerald-50/60 font-bold text-emerald-950'
+                    : 'border-slate-300 bg-slate-50 font-medium text-slate-900 focus:border-indigo-500'
+                }`}
+              />
+              {(studentSearchText || selectedStudentId) && (
+                <button
+                  type="button"
+                  title="Clear student filter (Show Overall)"
+                  onClick={() => {
+                    setStudentSearchText('');
+                    setSelectedStudentId('');
+                    setShowStudentDropdown(false);
+                  }}
+                  className="absolute right-2 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {showStudentDropdown && (
+              <div className="absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-lg divide-y divide-slate-100">
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setStudentSearchText('');
+                    setSelectedStudentId('');
+                    setShowStudentDropdown(false);
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-50 flex items-center justify-between"
+                >
+                  <span>All Students (Overall / Class-Wise)</span>
+                  <span className="text-[10px] text-slate-400">Clear Filter</span>
+                </button>
+                {studentSuggestions.length === 0 ? (
+                  <div className="px-3 py-2.5 text-[11px] text-slate-400">
+                    No matching student found. Clear field for Overall report.
+                  </div>
                 ) : (
-                  scopedStudents.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} (Roll #{s.rollNo})
-                    </option>
+                  studentSuggestions.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setSelectedStudentId(s.id);
+                        setStudentSearchText(`${s.name} (Adm: ${s.admissionNo} • Roll #${s.rollNo})`);
+                        if (selectedClassId !== 'ALL' && selectedClassId !== s.classId) {
+                          setSelectedClassId(s.classId);
+                          setSelectedSectionId(s.sectionId);
+                        } else if (selectedSectionId !== 'ALL' && selectedSectionId !== s.sectionId) {
+                          setSelectedSectionId(s.sectionId);
+                        }
+                        setShowStudentDropdown(false);
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-emerald-50 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">{s.name}</div>
+                        <div className="text-[10px] text-slate-500">
+                          Adm: <span className="font-mono font-semibold">{s.admissionNo}</span> • Roll #{s.rollNo} • {s.className}-{s.sectionId}
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-semibold text-emerald-700 shrink-0">Select</span>
+                    </button>
                   ))
                 )}
-              </select>
-            </div>
-          )}
+              </div>
+            )}
+
+            {matchedStudent ? (
+              <p className="mt-1 text-[10px] font-semibold text-emerald-700">
+                Individual mode: {matchedStudent.name} ({matchedStudent.className}-{matchedStudent.sectionId})
+              </p>
+            ) : studentSearchText.trim() ? (
+              <p className="mt-1 text-[10px] text-amber-700 font-medium">
+                Select a student from list or enter exact Admission No (showing Overall).
+              </p>
+            ) : null}
+          </div>
 
           {needsDateFilter && (
             <div>
@@ -682,12 +883,12 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
           </div>
         </div>
 
-        {/* Individual Student Bio Header for Report #1 */}
-        {selectedReportId === 1 && targetStudent && (
+        {/* Individual Student Bio Header — ONLY shown when a specific student is matched/selected */}
+        {matchedStudent && (
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4 text-xs">
             <div className="w-16 h-20 rounded-lg bg-emerald-800 text-white flex items-center justify-center font-bold text-xl overflow-hidden shrink-0">
-              {targetStudent.photoUrl ? (
-                <img src={targetStudent.photoUrl} alt={targetStudent.name} className="w-full h-full object-cover" />
+              {matchedStudent.photoUrl ? (
+                <img src={matchedStudent.photoUrl} alt={matchedStudent.name} className="w-full h-full object-cover" />
               ) : (
                 <User className="w-7 h-7" />
               )}
@@ -695,27 +896,27 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-1 flex-1">
               <div>
                 <span className="text-slate-500">Student Name:</span>{' '}
-                <strong className="text-slate-900">{targetStudent.name}</strong>
+                <strong className="text-slate-900">{matchedStudent.name}</strong>
               </div>
               <div>
                 <span className="text-slate-500">Roll / Adm No:</span>{' '}
-                <strong className="font-mono">{targetStudent.rollNo} / {targetStudent.admissionNo}</strong>
+                <strong className="font-mono">{matchedStudent.rollNo} / {matchedStudent.admissionNo}</strong>
               </div>
               <div>
                 <span className="text-slate-500">Class & Section:</span>{' '}
-                <strong>{targetStudent.className} - {targetStudent.sectionName}</strong>
+                <strong>{matchedStudent.className} - {matchedStudent.sectionName}</strong>
               </div>
               <div>
                 <span className="text-slate-500">Father's Name:</span>{' '}
-                <strong>{targetStudent.fatherName}</strong>
+                <strong>{matchedStudent.fatherName}</strong>
               </div>
               <div>
                 <span className="text-slate-500">Contact:</span>{' '}
-                <strong className="font-mono">{targetStudent.parentContact}</strong>
+                <strong className="font-mono">{matchedStudent.parentContact}</strong>
               </div>
               <div>
                 <span className="text-slate-500">Status:</span>{' '}
-                <strong className="text-emerald-700">{targetStudent.status}</strong>
+                <strong className="text-emerald-700">{matchedStudent.status}</strong>
               </div>
             </div>
           </div>

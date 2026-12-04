@@ -60,48 +60,105 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
   const activities: DailyActivity[] = StorageService.getActivities();
   const meetings: ParentMeeting[] = StorageService.getParentMeetings();
 
-  // 1. Complete Individual Student Portfolio
+  const matchesTargetStudent = (sid: string) => !studentId || sid === studentId;
+
+  // 1. Complete Student Profiles (Overall / Class-Wise / Section-Wise) OR Individual Student Portfolio
   if (reportId === 1) {
-    const std = studentById.get(studentId) || scopedStudents[0] || students[0];
-    if (!std) {
+    const std = studentId ? studentById.get(studentId) : undefined;
+    if (std) {
+      const stdMarks = marks.filter((m) => m.studentId === std.id);
+      const stdAtt = attendance.filter((a) => a.studentId === std.id);
+      const presentCount = stdAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
+      const attPct = stdAtt.length > 0 ? Math.round((presentCount / stdAtt.length) * 100) : 100;
+      const stdComplaints = complaints.filter((c) => c.studentId === std.id);
+      const alerts = StorageService.getStudentAlerts(std.id);
+
+      const rows: (string | number)[][] = stdMarks.map((m) => {
+        const ex = exams.find((e) => e.id === m.examinationId);
+        return [
+          ex?.name || m.examName || 'Examination',
+          m.subjectName,
+          m.obtainedMarks !== null ? m.obtainedMarks : '-',
+          m.totalMarks,
+          m.percentage !== null ? `${m.percentage}%` : '-',
+          m.grade,
+          m.teacherName || '-',
+        ];
+      });
+
       return {
-        columns: ['Category', 'Detail'],
-        rows: [],
-        summaryCards: [],
-        emptyMessage: 'No student found in the selected scope.',
+        columns: ['Examination', 'Subject', 'Obtained', 'Total', '%', 'Grade', 'Teacher'],
+        rows,
+        summaryCards: [
+          { label: 'Student', value: `${std.name} (Roll #${std.rollNo})`, tone: 'neutral' },
+          { label: 'Admission / Class', value: `${std.admissionNo} • ${std.className}-${std.sectionId}`, tone: 'neutral' },
+          { label: 'Attendance Rate', value: `${attPct}% (${presentCount}/${stdAtt.length || 0})`, tone: attPct < 75 ? 'amber' : 'emerald' },
+          { label: 'Active Alerts / Complaints', value: `${alerts.length} Alerts / ${stdComplaints.length} Logs`, tone: alerts.length > 0 ? 'rose' : 'emerald' },
+        ],
+        emptyMessage: `No examination marks recorded yet for ${std.name}. Personal profile, attendance (${stdAtt.length} logs), and alert summary are ready in the PDF.`,
       };
     }
 
-    const stdMarks = marks.filter((m) => m.studentId === std.id);
-    const stdAtt = attendance.filter((a) => a.studentId === std.id);
-    const presentCount = stdAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
-    const attPct = stdAtt.length > 0 ? Math.round((presentCount / stdAtt.length) * 100) : 100;
-    const stdComplaints = complaints.filter((c) => c.studentId === std.id);
-    const alerts = StorageService.getStudentAlerts(std.id);
+    // Overall / Class-Wise / Section-Wise Complete Student Profiles Report
+    const sortedStudents = [...scopedStudents].sort(
+      (a, b) =>
+        a.className.localeCompare(b.className, undefined, { numeric: true }) ||
+        a.sectionId.localeCompare(b.sectionId) ||
+        a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
+    );
 
-    const rows: (string | number)[][] = stdMarks.map((m) => {
-      const ex = exams.find((e) => e.id === m.examinationId);
+    let studentsWithAlerts = 0;
+    const rows: (string | number)[][] = sortedStudents.map((s) => {
+      const sAtt = attendance.filter((a) => a.studentId === s.id);
+      const presentCount = sAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
+      const attPct = sAtt.length > 0 ? `${Math.round((presentCount / sAtt.length) * 100)}%` : 'No Logs';
+      const sAlerts = StorageService.getStudentAlerts(s.id);
+      if (sAlerts.length > 0) studentsWithAlerts += 1;
+
       return [
-        ex?.name || 'Examination',
-        m.subjectName,
-        m.obtainedMarks !== null ? m.obtainedMarks : '-',
-        m.totalMarks,
-        m.percentage !== null ? `${m.percentage}%` : '-',
-        m.grade,
-        m.teacherName || '-',
+        s.rollNo,
+        s.admissionNo,
+        s.name,
+        s.fatherName,
+        `${s.className}-${s.sectionId}`,
+        `${s.gender}${s.dob ? ` / ${s.dob}` : ''}`,
+        s.parentContact || '-',
+        s.address || '-',
+        attPct,
+        sAlerts.length > 0 ? `${sAlerts.length} Alert(s)` : 'Clear',
+        s.status,
       ];
     });
 
+    const activeCount = sortedStudents.filter((s) => s.status === 'Active').length;
+    const sectionCombos = new Set(sortedStudents.map((s) => `${s.className}-${s.sectionId}`)).size;
+
     return {
-      columns: ['Examination', 'Subject', 'Obtained', 'Total', '%', 'Grade', 'Teacher'],
+      columns: [
+        'Roll #',
+        'Adm No',
+        'Student Name',
+        'Father Name',
+        'Class-Sec',
+        'Gender / DOB',
+        'Parent Contact',
+        'Address',
+        'Attendance',
+        'Alerts',
+        'Status',
+      ],
       rows,
       summaryCards: [
-        { label: 'Student', value: `${std.name} (Roll #${std.rollNo})`, tone: 'neutral' },
-        { label: 'Class & Sec', value: `${std.className} - ${std.sectionId}`, tone: 'neutral' },
-        { label: 'Attendance Rate', value: `${attPct}% (${presentCount}/${stdAtt.length || 0})`, tone: attPct < 75 ? 'amber' : 'emerald' },
-        { label: 'Active Alerts / Complaints', value: `${alerts.length} Alerts / ${stdComplaints.length} Logs`, tone: alerts.length > 0 ? 'rose' : 'emerald' },
+        { label: 'Total Student Profiles', value: sortedStudents.length, tone: 'neutral' },
+        { label: 'Active Students', value: activeCount, tone: 'emerald' },
+        { label: 'Class-Sections Covered', value: sectionCombos, tone: 'neutral' },
+        {
+          label: 'Students With Alerts',
+          value: studentsWithAlerts,
+          tone: studentsWithAlerts > 0 ? 'rose' : 'emerald',
+        },
       ],
-      emptyMessage: `No examination marks recorded yet for ${std.name}. Personal, attendance (${stdAtt.length} logs), and alert summary are ready in the PDF.`,
+      emptyMessage: 'No student profiles found for the selected Class & Section scope.',
     };
   }
 
@@ -110,6 +167,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
     const thresh = settings.lowMarksThreshold || 60;
     const filtered = marks.filter((m) => {
       if (!inClassScope(m.classId, m.sectionId, classId, sectionId)) return false;
+      if (!matchesTargetStudent(m.studentId)) return false;
       if (subjectFilter !== 'ALL' && m.subjectName !== subjectFilter) return false;
       const ex = exams.find((e) => e.id === m.examinationId);
       const effectiveThresh = ex?.passingPercentage ?? thresh;
@@ -125,7 +183,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
           m.rollNo,
           m.studentName,
           std ? `${std.className}-${std.sectionId}` : m.sectionId,
-          ex?.name || 'Exam',
+          ex?.name || m.examName || 'Exam',
           m.subjectName,
           `${m.obtainedMarks} / ${m.totalMarks}`,
           `${m.percentage}%`,
@@ -137,7 +195,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
         { label: 'Students Affected', value: new Set(filtered.map((f) => f.studentId)).size, tone: 'amber' },
         { label: 'Passing Threshold', value: `${thresh}%`, tone: 'neutral' },
       ],
-      emptyMessage: `No marks below the passing threshold (${thresh}%) found for the selected Class & Section.`,
+      emptyMessage: `No marks below the passing threshold (${thresh}%) found for the selected filters.`,
     };
   }
 
@@ -146,6 +204,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
     const filtered = attendance
       .filter((a) => {
         if (!inClassScope(a.classId, a.sectionId, classId, sectionId)) return false;
+        if (!matchesTargetStudent(a.studentId)) return false;
         if (dateFilter && a.date !== dateFilter) return false;
         return true;
       })
@@ -178,21 +237,23 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       ],
       emptyMessage: dateFilter
         ? `No attendance records found on ${dateFilter}. Clear the Date filter to view all logged dates.`
-        : 'No attendance records found for the selected Class & Section.',
+        : 'No attendance records found for the selected filters.',
     };
   }
 
   // 11. Monthly Attendance Report / 12. Annual Attendance Report
   if (reportId === 11 || reportId === 12) {
+    const targetStudents = scopedStudents.filter((std) => matchesTargetStudent(std.id));
     const relevantAtt = attendance.filter((a) => {
       if (!inClassScope(a.classId, a.sectionId, classId, sectionId)) return false;
+      if (!matchesTargetStudent(a.studentId)) return false;
       if (reportId === 11 && monthFilter) {
         return a.date.startsWith(monthFilter);
       }
       return true;
     });
 
-    const rows = scopedStudents.map((std) => {
+    const rows = targetStudents.map((std) => {
       const logs = relevantAtt.filter((a) => a.studentId === std.id);
       const pres = logs.filter((a) => a.status === 'Present' || a.status === 'Late').length;
       const abs = logs.filter((a) => a.status === 'Absent').length;
@@ -216,7 +277,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       columns: ['Roll #', 'Student Name', 'Class-Sec', 'Total Days', 'Present', 'Absent', 'Late', 'Leave', 'Attendance %'],
       rows,
       summaryCards: [
-        { label: 'Students in Scope', value: scopedStudents.length, tone: 'neutral' },
+        { label: 'Students in Scope', value: targetStudents.length, tone: 'neutral' },
         { label: 'Period', value: reportId === 11 ? monthFilter || 'All Months' : settings.academicYear, tone: 'neutral' },
         { label: 'Total Attendance Entries', value: relevantAtt.length, tone: 'emerald' },
       ],
@@ -226,8 +287,10 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
 
   // 13. Consecutive Absence / 14. Notebook / 15. Textbook / 16. Repeated Complaint / 20. Requiring Attention
   if ([13, 14, 15, 16, 20].includes(reportId)) {
-    const attentionList = StorageService.getStudentsRequiringParentContact().filter((item) =>
-      inClassScope(item.student.classId, item.student.sectionId, classId, sectionId)
+    const attentionList = StorageService.getStudentsRequiringParentContact().filter(
+      (item) =>
+        inClassScope(item.student.classId, item.student.sectionId, classId, sectionId) &&
+        matchesTargetStudent(item.student.id)
     );
 
     if (reportId === 16) {
@@ -235,6 +298,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       const scopedComplaints = complaints
         .filter((c) => {
           if (!inClassScope(c.classId, c.sectionId, classId, sectionId)) return false;
+          if (!matchesTargetStudent(c.studentId)) return false;
           if (subjectFilter !== 'ALL' && c.subject !== subjectFilter) return false;
           return true;
         })
@@ -313,6 +377,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
   if (reportId === 17) {
     const scopedMeetings = meetings
       .filter((pm) => {
+        if (!matchesTargetStudent(pm.studentId)) return false;
         const std = studentById.get(pm.studentId);
         if (std) return studentInScope(std, classId, sectionId);
         return classId === 'ALL';
@@ -345,6 +410,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
   if (reportId === 21) {
     const combinedRows: (string | number)[][] = [];
     health.forEach((h) => {
+      if (!matchesTargetStudent(h.studentId)) return;
       const std = studentById.get(h.studentId);
       if (!studentInScope(std, classId, sectionId)) return;
       if (dateFilter && h.date !== dateFilter) return;
@@ -360,6 +426,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       ]);
     });
     uniform.forEach((u) => {
+      if (!matchesTargetStudent(u.studentId)) return;
       const std = studentById.get(u.studentId);
       if (!studentInScope(std, classId, sectionId)) return;
       if (dateFilter && u.date !== dateFilter) return;
@@ -394,6 +461,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
   if (reportId === 22) {
     const scopedObs = observations
       .filter((o) => {
+        if (!matchesTargetStudent(o.studentId)) return false;
         const std = studentById.get(o.studentId);
         if (!studentInScope(std, classId, sectionId)) return false;
         if (dateFilter && o.date !== dateFilter) return false;
@@ -427,6 +495,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
   // 23. Daily Activity & Co-Curricular Report (plus fallback for monitoring)
   const scopedActivities = activities
     .filter((act) => {
+      if (!matchesTargetStudent(act.studentId)) return false;
       const std = studentById.get(act.studentId);
       if (!studentInScope(std, classId, sectionId)) return false;
       if (dateFilter && act.date !== dateFilter) return false;
@@ -439,6 +508,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
     const scopedMon = monitoring
       .filter((m) => {
         if (!inClassScope(m.classId, m.sectionId, classId, sectionId)) return false;
+        if (!matchesTargetStudent(m.studentId)) return false;
         if (dateFilter && m.date !== dateFilter) return false;
         if (subjectFilter !== 'ALL' && m.subjectName !== subjectFilter) return false;
         return true;

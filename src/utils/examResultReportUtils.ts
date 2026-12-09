@@ -1,7 +1,11 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Examination, SystemSettings, Student, StudentMarkRecord } from '../types';
-import { calculateExamGradeInfo } from './examExcelUtils';
+import {
+  calculateExamGradeInfo,
+  getStudentEnrolledPapers,
+  isStudentEnrolledInPaper,
+} from './examExcelUtils';
 
 export interface ConsolidatedStudentResult {
   student: Student;
@@ -14,6 +18,7 @@ export interface ConsolidatedStudentResult {
       percentage: number | null;
       grade: string;
       isLow: boolean;
+      notEnrolled?: boolean;
     }
   >;
   totalObtained: number;
@@ -76,9 +81,25 @@ export function computeConsolidatedClassResult(
     const subjectMarks: ConsolidatedStudentResult['subjectMarks'] = {};
     let totalObtained = 0;
     let totalMaxEntered = 0;
+    let studentGrandTotal = 0;
     let hasAnyMark = false;
 
     papers.forEach((paper) => {
+      const enrolled = isStudentEnrolledInPaper(exam, std, paper.subjectName);
+      if (!enrolled) {
+        subjectMarks[paper.subjectName] = {
+          obtainedMarks: null,
+          totalMarks: paper.totalMarks,
+          percentage: null,
+          grade: 'N/A',
+          isLow: false,
+          notEnrolled: true,
+        };
+        return;
+      }
+
+      studentGrandTotal += Number(paper.totalMarks) || 0;
+
       const mark = allMarks.find(
         (m) =>
           m.examinationId === exam.id &&
@@ -95,6 +116,7 @@ export function computeConsolidatedClassResult(
           percentage: pct,
           grade: info.grade,
           isLow: info.isLow,
+          notEnrolled: false,
         };
         totalObtained += obt;
         totalMaxEntered += paper.totalMarks;
@@ -106,6 +128,7 @@ export function computeConsolidatedClassResult(
           percentage: null,
           grade: 'N/A',
           isLow: false,
+          notEnrolled: false,
         };
       }
     });
@@ -120,7 +143,7 @@ export function computeConsolidatedClassResult(
       subjectMarks,
       totalObtained: Math.round(totalObtained * 100) / 100,
       totalMaxEntered,
-      examGrandTotal,
+      examGrandTotal: studentGrandTotal || examGrandTotal,
       percentage,
       grade: info.grade,
       result: info.result,
@@ -187,7 +210,10 @@ export function computeSubjectWiseResult(
   allMarks: StudentMarkRecord[]
 ): { rows: SubjectWiseStudentResult[]; stats: ResultSummaryStats } {
   const passingPct = exam.passingPercentage ?? 60;
-  const sorted = sortStudentsByRollNo(students);
+  const enrolledStudents = students.filter((std) =>
+    isStudentEnrolledInPaper(exam, std, subjectName)
+  );
+  const sorted = sortStudentsByRollNo(enrolledStudents);
 
   const rows: SubjectWiseStudentResult[] = sorted.map((std) => {
     const mark = allMarks.find(
@@ -347,6 +373,7 @@ export function generateClassOrSectionResultPDF(
     ...(includeSectionCol ? [r.student.sectionId] : []),
     ...papers.map((p) => {
       const m = r.subjectMarks[p.subjectName];
+      if (m?.notEnrolled) return 'N/A';
       return m && m.obtainedMarks !== null ? `${m.obtainedMarks}` : '-';
     }),
     r.hasAnyMark ? `${r.totalObtained}/${r.totalMaxEntered}` : '-',
@@ -459,7 +486,7 @@ export function generateStudentResultCardPDF(
   const doc = new jsPDF({ orientation: 'portrait' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const std = row.student;
-  const papers = exam.subjects || [];
+  const papers = getStudentEnrolledPapers(exam, std);
   const passingPct = exam.passingPercentage ?? 60;
 
   drawSchoolPdfBanner(

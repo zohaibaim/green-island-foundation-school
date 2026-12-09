@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { StorageService } from '../../db/storage';
 import { useAuth } from '../../context/AuthContext';
 import { useCloudSync } from '../../hooks/useCloudSync';
-import { Examination, ExaminationCategory, StudentMarkRecord, Student } from '../../types';
+import { Examination, ExaminationCategory, ExamSubjectGroup, StudentMarkRecord, Student } from '../../types';
 import { OFFICIAL_EXAM_TERMS } from '../../db/initialData';
 import {
   GraduationCap,
@@ -31,9 +31,16 @@ import * as XLSX from 'xlsx';
 import {
   exportExamSectionTemplateWorkbook,
   exportExamAllSectionsWorkbook,
+  exportExamGroupWiseWorkbook,
   parseExamMarksExcelFile,
   ParsedExamWorkbookResult,
+  isElectiveClassName,
+  isElectivePriorityScope,
+  isStudentEnrolledInPaper,
+  getStudentEnrolledPapers,
+  getStudentExamGroupLabel,
 } from '../../utils/examExcelUtils';
+import { StudentSubjectGroupsPanel } from './StudentSubjectGroupsPanel';
 import {
   computeConsolidatedClassResult,
   computeSubjectWiseResult,
@@ -188,6 +195,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const [actionErrorMsg, setActionErrorMsg] = useState<string>('');
   const [justCreatedExams, setJustCreatedExams] = useState<Examination[]>([]);
   const [templateSectionByExam, setTemplateSectionByExam] = useState<Record<string, string>>({});
+  const [groupModalExamId, setGroupModalExamId] = useState<string | null>(null);
+  const [groupModalSectionScope, setGroupModalSectionScope] = useState<string>('ALL');
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [importFileName, setImportFileName] = useState<string>('');
   const [importParseError, setImportParseError] = useState<string>('');
@@ -332,6 +341,9 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     const recordsToSave: Omit<StudentMarkRecord, 'id'>[] = [];
 
     for (const std of targetStudents) {
+      if (!isStudentEnrolledInPaper(currentExam, std, selectedSubject)) {
+        continue;
+      }
       const entry = marksMap[std.id];
       const rawVal = entry?.obtained?.trim();
       const numVal = rawVal !== undefined && rawVal !== '' ? parseFloat(rawVal) : null;
@@ -385,12 +397,19 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         'Admission No': std.admissionNo,
         'Student Name': std.name,
         'Father Name': std.fatherName,
+        'Subject Group': getStudentExamGroupLabel(currentExam, std),
       };
 
       let studentTotalObtained = 0;
       let studentTotalMax = 0;
+      let studentEnrolledMax = 0;
 
       examSubjectsList.forEach((paper) => {
+        if (!isStudentEnrolledInPaper(currentExam, std, paper.subjectName)) {
+          row[paper.subjectName] = 'N/A';
+          return;
+        }
+        studentEnrolledMax += paper.totalMarks;
         const mark = allMarks.find(
           (m) =>
             m.examinationId === currentExam.id &&
@@ -406,7 +425,10 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         }
       });
 
-      const examMaxMarks = currentExam.totalExamMarks || examSubjectsList.reduce((sum, p) => sum + p.totalMarks, 0);
+      const examMaxMarks =
+        studentEnrolledMax > 0
+          ? studentEnrolledMax
+          : currentExam.totalExamMarks || examSubjectsList.reduce((sum, p) => sum + p.totalMarks, 0);
       const overallPct = studentTotalMax > 0 ? Math.round((studentTotalObtained / studentTotalMax) * 100) : null;
       row['Obtained Total'] = studentTotalObtained;
       row['Exam Total Marks'] = examMaxMarks;
@@ -448,6 +470,75 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
       );
     }
     setTimeout(() => setSaveSuccessMsg(''), 5500);
+  };
+
+  // Download Group-Wise Excel Marks Template (.xlsx) for mixed-elective classes (IX-B, IX-D, X-B, X-D, etc.)
+  const handleDownloadGroupTemplate = (
+    examObj: Examination | null = currentExam,
+    clsId: string = selectedClassId,
+    secScope: string = selectedSectionId,
+    targetGroup?: ExamSubjectGroup
+  ) => {
+    if (!examObj) return;
+    const clsObj = classes.find((c) => c.id === clsId) || selectedClass;
+    if (!clsObj) return;
+
+    const { exportedGroups } = exportExamGroupWiseWorkbook(
+      examObj,
+      clsObj,
+      secScope || 'ALL',
+      allStudents,
+      allMarks,
+      targetGroup
+    );
+    setSaveSuccessMsg(
+      `✓ Downloaded Group-Wise Excel Template for ${clsObj.name} (${secScope === 'ALL' ? 'All Sections' : `Section ${secScope}`}) — ${exportedGroups.length} group sheet(s): ${exportedGroups.join(', ')}. Fill & bulk import back in one click!`
+    );
+    setTimeout(() => setSaveSuccessMsg(''), 6000);
+  };
+
+  const handlePersistStudentProfileGroups = (
+    saveToProfiles: boolean,
+    affectedStudentIds: string[],
+    groupName: string,
+    assignedSubjects: string[] | null
+  ) => {
+    if (!saveToProfiles || affectedStudentIds.length === 0) return;
+    const affectedSet = new Set(affectedStudentIds);
+    const currentStudents = StorageService.getStudents();
+    const nowIso = new Date().toISOString();
+    const updatedStudents = currentStudents.map((st) => {
+      if (!affectedSet.has(st.id)) return st;
+      return {
+        ...st,
+        subjectGroupName: assignedSubjects ? groupName : undefined,
+        enrolledSubjects: assignedSubjects ? [...assignedSubjects] : undefined,
+        updatedAt: nowIso,
+      };
+    });
+    StorageService.saveStudents(updatedStudents);
+    setAllStudents(updatedStudents);
+  };
+
+  const handleSaveExamMappingForExistingExam = (
+    examId: string,
+    nextMap: Record<string, string[]>,
+    nextGroups: ExamSubjectGroup[],
+    saveToProfiles: boolean,
+    affectedStudentIds: string[],
+    groupName: string,
+    assignedSubjects: string[] | null
+  ) => {
+    const updated = StorageService.updateExamination(examId, {
+      studentSubjectMap: nextMap,
+      subjectGroups: nextGroups,
+    });
+    const refreshedExams = StorageService.getExaminations();
+    setAllExams(refreshedExams);
+    if (updated) {
+      setJustCreatedExams((prev) => prev.map((ex) => (ex.id === examId ? updated : ex)));
+    }
+    handlePersistStudentProfileGroups(saveToProfiles, affectedStudentIds, groupName, assignedSubjects);
   };
 
   // Parse Uploaded Exam Marks Excel File
@@ -516,6 +607,21 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     }))
   );
   const [examFilterClassId, setExamFilterClassId] = useState<string>('ALL');
+  const [draftStudentSubjectMap, setDraftStudentSubjectMap] = useState<Record<string, string[]>>({});
+  const [draftSubjectGroups, setDraftSubjectGroups] = useState<ExamSubjectGroup[]>([]);
+  const [showCreateGroupsPanel, setShowCreateGroupsPanel] = useState<boolean>(false);
+
+  const hasElectiveClassSelected = useMemo(() => {
+    return examFormClassIds.some((cid) => {
+      const cls = classes.find((c) => c.id === cid);
+      return cls ? isElectiveClassName(cls.name) : false;
+    });
+  }, [examFormClassIds, classes]);
+
+  const draftAvailablePapers = useMemo(() => {
+    const enabled = examPapers.filter((p) => p.enabled);
+    return enabled.map((p) => ({ subjectName: p.subjectName, totalMarks: p.totalMarks }));
+  }, [examPapers]);
 
   const computedTotalExamMarks = useMemo(() => {
     return examPapers
@@ -577,6 +683,9 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         passMarks: 15,
       }))
     );
+    setDraftStudentSubjectMap({});
+    setDraftSubjectGroups([]);
+    setShowCreateGroupsPanel(false);
   };
 
   const handleEditExistingExam = (ex: Examination) => {
@@ -589,6 +698,14 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     setExamFormPassingPct(pct);
     setExamFormClassIds([ex.classId]);
     setExamFormSectionScope(ex.sectionId || 'ALL');
+    setDraftStudentSubjectMap(ex.studentSubjectMap || {});
+    setDraftSubjectGroups(ex.subjectGroups || []);
+    const clsObj = classes.find((c) => c.id === ex.classId);
+    setShowCreateGroupsPanel(
+      (ex.subjectGroups?.length || 0) > 0 ||
+        Object.keys(ex.studentSubjectMap || {}).length > 0 ||
+        Boolean(clsObj && isElectiveClassName(clsObj.name))
+    );
 
     const mapBySubj = new Map(ex.subjects.map((s) => [s.subjectName.toLowerCase(), s]));
     const updatedPapers: PaperConfig[] = subjects.map((s) => {
@@ -617,6 +734,37 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const buildClassScopedMapping = (
+    clsId: string,
+    papersToUse: { subjectName: string }[]
+  ): {
+    classStudentSubjectMap: Record<string, string[]> | undefined;
+    classSubjectGroups: ExamSubjectGroup[] | undefined;
+  } => {
+    const clsStudentIds = new Set(allStudents.filter((s) => s.classId === clsId).map((s) => s.id));
+    const allowedPaperNames = new Set(papersToUse.map((p) => p.subjectName.toLowerCase()));
+
+    const filteredMap: Record<string, string[]> = {};
+    Object.entries(draftStudentSubjectMap).forEach(([sid, subjs]) => {
+      if (!clsStudentIds.has(sid)) return;
+      const valid = subjs.filter((sn) => allowedPaperNames.has(sn.toLowerCase()));
+      if (valid.length > 0) filteredMap[sid] = valid;
+    });
+
+    const filteredGroups: ExamSubjectGroup[] = draftSubjectGroups
+      .map((g) => ({
+        ...g,
+        studentIds: g.studentIds.filter((sid) => clsStudentIds.has(sid)),
+        subjectNames: g.subjectNames.filter((sn) => allowedPaperNames.has(sn.toLowerCase())),
+      }))
+      .filter((g) => g.studentIds.length > 0 && g.subjectNames.length > 0);
+
+    return {
+      classStudentSubjectMap: Object.keys(filteredMap).length > 0 ? filteredMap : undefined,
+      classSubjectGroups: filteredGroups.length > 0 ? filteredGroups : undefined,
+    };
+  };
+
   const handleSaveExamConfiguration = (e: React.FormEvent) => {
     e.preventDefault();
     setActionErrorMsg('');
@@ -639,6 +787,10 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     }));
 
     if (editingExamId) {
+      const { classStudentSubjectMap, classSubjectGroups } = buildClassScopedMapping(
+        examFormClassIds[0],
+        configuredSubjects
+      );
       const updatedExam = StorageService.updateExamination(editingExamId, {
         academicYear: examFormYear,
         classId: examFormClassIds[0],
@@ -649,11 +801,13 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         passingPercentage: examFormPassingPct,
         totalExamMarks,
         subjects: configuredSubjects,
+        studentSubjectMap: classStudentSubjectMap,
+        subjectGroups: classSubjectGroups,
       });
       if (updatedExam) {
         setJustCreatedExams([updatedExam]);
       }
-      setSaveSuccessMsg(`✓ Examination "${examFormName}" updated successfully! Class Excel templates are ready below.`);
+      setSaveSuccessMsg(`✓ Examination "${examFormName}" updated successfully! Class & Group Excel templates are ready below.`);
     } else {
       let createdCount = 0;
       let updatedCount = 0;
@@ -672,6 +826,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         const papersToUse = classSpecificPapers.length > 0 ? classSpecificPapers : configuredSubjects;
         const clsTotalMarks = papersToUse.reduce((s, p) => s + p.totalMarks, 0);
 
+        const { classStudentSubjectMap, classSubjectGroups } = buildClassScopedMapping(clsId, papersToUse);
+
         const existingSame = currentList.find(
           (ex) =>
             ex.classId === clsId &&
@@ -687,6 +843,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
             passingPercentage: examFormPassingPct,
             totalExamMarks: clsTotalMarks,
             subjects: papersToUse,
+            ...(classStudentSubjectMap ? { studentSubjectMap: classStudentSubjectMap } : {}),
+            ...(classSubjectGroups ? { subjectGroups: classSubjectGroups } : {}),
           });
           if (updatedEx) affectedExams.push(updatedEx);
           updatedCount++;
@@ -702,6 +860,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
             totalExamMarks: clsTotalMarks,
             createdBy: currentUser?.name || 'Admin / Principal',
             subjects: papersToUse,
+            studentSubjectMap: classStudentSubjectMap,
+            subjectGroups: classSubjectGroups,
           });
           affectedExams.push(createdEx);
           createdCount++;
@@ -711,7 +871,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
 
       setJustCreatedExams(affectedExams);
       setSaveSuccessMsg(
-        `✓ Examination configured for ${examFormClassIds.length} class(es) (${createdCount} created, ${updatedCount} updated)! Class & Section Excel Templates are ready to export below.`
+        `✓ Examination configured for ${examFormClassIds.length} class(es) (${createdCount} created, ${updatedCount} updated)! Class, Section & Group-Wise Excel Templates are ready below.`
       );
     }
 
@@ -742,12 +902,18 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     return allExams.filter((ex) => ex.classId === examFilterClassId);
   }, [allExams, examFilterClassId]);
 
+  const enrolledTargetStudentsCount = useMemo(() => {
+    if (!currentExam) return targetStudents.length;
+    return targetStudents.filter((std) => isStudentEnrolledInPaper(currentExam, std, selectedSubject)).length;
+  }, [currentExam, targetStudents, selectedSubject]);
+
   const recordedCount = useMemo(() => {
     return targetStudents.filter((std) => {
+      if (currentExam && !isStudentEnrolledInPaper(currentExam, std, selectedSubject)) return false;
       const val = marksMap[std.id]?.obtained?.trim();
       return val !== undefined && val !== '';
     }).length;
-  }, [targetStudents, marksMap]);
+  }, [currentExam, targetStudents, selectedSubject, marksMap]);
 
   // Result Preview & Official Report Computations (Class-Wise, Section-Wise, Subject-Wise)
   const resultPreviewStudents = useMemo(() => {
@@ -899,6 +1065,28 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
 
             {activeView !== 'create_exams' && activeView !== 'result_preview' && currentExam && (
               <>
+                {canCreateExams() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupModalSectionScope(selectedSectionId);
+                      setGroupModalExamId(currentExam.id);
+                    }}
+                    className={`px-3.5 py-2 font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors border ${
+                      isElectivePriorityScope(selectedClass?.name || '', selectedSectionId) ||
+                      (currentExam.subjectGroups?.length || 0) > 0
+                        ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border-indigo-300'
+                        : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    <Layers className="w-4 h-4 text-indigo-700" />
+                    <span>
+                      Subject Groups
+                      {(currentExam.subjectGroups?.length || 0) > 0 ? ` (${currentExam.subjectGroups!.length})` : ''}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => handleDownloadExamTemplate(currentExam, selectedClassId, selectedSectionId)}
@@ -907,6 +1095,18 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
                   <span>Marks Template (.xlsx)</span>
                 </button>
+
+                {(isElectivePriorityScope(selectedClass?.name || '', selectedSectionId) ||
+                  (currentExam.subjectGroups?.length || 0) > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadGroupTemplate(currentExam, selectedClassId, selectedSectionId)}
+                    className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
+                  >
+                    <Download className="w-4 h-4 text-indigo-700" />
+                    <span>Group Templates (.xlsx)</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1149,7 +1349,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               </span>
               {activeView === 'subject_entry' && currentExam && (
                 <span>
-                  Entered: <strong className="text-emerald-700">{recordedCount}/{targetStudents.length}</strong>
+                  Entered: <strong className="text-emerald-700">{recordedCount}/{enrolledTargetStudentsCount}</strong>
                 </span>
               )}
             </div>
@@ -1287,56 +1487,79 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   </tr>
                 ) : (
                   targetStudents.map((std) => {
+                    const enrolledInPaper = isStudentEnrolledInPaper(currentExam, std, selectedSubject);
+                    const groupLabel = getStudentExamGroupLabel(currentExam, std);
                     const entry = marksMap[std.id] || { obtained: '', remarks: '' };
                     const rawVal = entry.obtained.trim();
                     const numVal = rawVal !== '' ? parseFloat(rawVal) : null;
                     const maxVal = Number(paperTotalMarks) || 100;
-                    const pct = numVal !== null && !isNaN(numVal) ? Math.round((numVal / maxVal) * 100) : null;
+                    const pct =
+                      enrolledInPaper && numVal !== null && !isNaN(numVal)
+                        ? Math.round((numVal / maxVal) * 100)
+                        : null;
                     const { grade, color, isLow } = calculateGrade(pct, passingPct);
 
                     return (
-                      <tr key={std.id} className="hover:bg-slate-50 transition-colors">
+                      <tr
+                        key={std.id}
+                        className={`transition-colors ${enrolledInPaper ? 'hover:bg-slate-50' : 'bg-slate-50/70 opacity-75'}`}
+                      >
                         <td className="py-3 px-3 font-mono font-bold text-slate-700">{std.rollNo}</td>
                         <td className="py-3 px-3">
                           <div className="font-bold text-slate-900">{std.name}</div>
-                          <div className="text-[11px] text-slate-400">{std.admissionNo}</div>
+                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
+                            <span>{std.admissionNo}</span>
+                            {groupLabel !== 'All Subjects' && (
+                              <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 font-semibold text-[10px]">
+                                {groupLabel}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-slate-600">{std.fatherName}</td>
 
                         {/* Max Marks */}
                         <td className="py-3 px-3 text-center font-mono font-semibold text-slate-500">
-                          {maxVal}
+                          {enrolledInPaper ? maxVal : '-'}
                         </td>
 
                         {/* Obtained Marks Input */}
                         <td className="py-3 px-3 text-center">
-                          <input
-                            type="number"
-                            disabled={!canEditSelectedMarks}
-                            step="0.5"
-                            min="0"
-                            max={maxVal}
-                            placeholder="Marks"
-                            value={entry.obtained}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              isDirtyRef.current = true;
-                              setMarksMap((prev) => ({
-                                ...prev,
-                                [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), obtained: val },
-                              }));
-                            }}
-                            className={`p-1.5 px-2.5 border rounded-lg text-xs font-mono font-bold text-center w-24 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed ${
-                              isLow
-                                ? 'border-rose-400 bg-rose-50 text-rose-900 ring-1 ring-rose-300'
-                                : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-500'
-                            }`}
-                          />
+                          {!enrolledInPaper ? (
+                            <span className="inline-block px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 font-bold text-[10px]">
+                              N/A — Other Group
+                            </span>
+                          ) : (
+                            <input
+                              type="number"
+                              disabled={!canEditSelectedMarks}
+                              step="0.5"
+                              min="0"
+                              max={maxVal}
+                              placeholder="Marks"
+                              value={entry.obtained}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                isDirtyRef.current = true;
+                                setMarksMap((prev) => ({
+                                  ...prev,
+                                  [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), obtained: val },
+                                }));
+                              }}
+                              className={`p-1.5 px-2.5 border rounded-lg text-xs font-mono font-bold text-center w-24 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed ${
+                                isLow
+                                  ? 'border-rose-400 bg-rose-50 text-rose-900 ring-1 ring-rose-300'
+                                  : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-500'
+                              }`}
+                            />
+                          )}
                         </td>
 
                         {/* Percentage */}
                         <td className="py-3 px-3 text-center font-mono font-bold">
-                          {pct !== null ? (
+                          {!enrolledInPaper ? (
+                            <span className="text-slate-400 text-[11px]">N/A</span>
+                          ) : pct !== null ? (
                             <span className={pct < passingPct ? 'text-rose-600' : 'text-emerald-700'}>
                               {pct}%
                             </span>
@@ -1347,35 +1570,45 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
 
                         {/* Grade Badge */}
                         <td className="py-3 px-3 text-center">
-                          <div className="flex flex-col items-center gap-1">
-                            <span className={`px-2.5 py-0.5 rounded text-xs ${color}`}>
-                              {grade}
+                          {!enrolledInPaper ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] bg-slate-100 text-slate-400 font-bold">
+                              N/A
                             </span>
-                            {isLow && (
-                              <span className="text-[10px] text-rose-700 font-extrabold flex items-center gap-0.5">
-                                <AlertTriangle className="w-3 h-3 text-rose-600" /> &lt;{passingPct}%
+                          ) : (
+                            <div className="flex flex-col items-center gap-1">
+                              <span className={`px-2.5 py-0.5 rounded text-xs ${color}`}>
+                                {grade}
                               </span>
-                            )}
-                          </div>
+                              {isLow && (
+                                <span className="text-[10px] text-rose-700 font-extrabold flex items-center gap-0.5">
+                                  <AlertTriangle className="w-3 h-3 text-rose-600" /> &lt;{passingPct}%
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
 
                         {/* Teacher Remarks */}
                         <td className="py-3 px-3">
-                          <input
-                            type="text"
-                            disabled={!canEditSelectedMarks}
-                            placeholder={isLow ? 'Remedial note...' : 'Optional remark...'}
-                            value={entry.remarks}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              isDirtyRef.current = true;
-                              setMarksMap((prev) => ({
-                                ...prev,
-                                [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), remarks: val },
-                              }));
-                            }}
-                            className="w-full min-w-[140px] p-1.5 px-2 rounded border border-slate-200 text-xs bg-slate-50 focus:bg-white disabled:opacity-60"
-                          />
+                          {!enrolledInPaper ? (
+                            <span className="text-[11px] text-slate-400 italic">Not enrolled in {selectedSubject}</span>
+                          ) : (
+                            <input
+                              type="text"
+                              disabled={!canEditSelectedMarks}
+                              placeholder={isLow ? 'Remedial note...' : 'Optional remark...'}
+                              value={entry.remarks}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                isDirtyRef.current = true;
+                                setMarksMap((prev) => ({
+                                  ...prev,
+                                  [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), remarks: val },
+                                }));
+                              }}
+                              className="w-full min-w-[140px] p-1.5 px-2 rounded border border-slate-200 text-xs bg-slate-50 focus:bg-white disabled:opacity-60"
+                            />
+                          )}
                         </td>
 
                         {currentRole !== 'subject_teacher' && (
@@ -1446,6 +1679,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                         <td className="py-3 px-3 font-bold text-slate-900">{std.name}</td>
 
                         {examSubjectsList.map((paper) => {
+                          if (!isStudentEnrolledInPaper(currentExam, std, paper.subjectName)) {
+                            return (
+                              <td key={paper.subjectName} className="py-3 px-2 text-center font-mono text-[10px]">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 font-semibold">
+                                  N/A
+                                </span>
+                              </td>
+                            );
+                          }
                           const mark = allMarks.find(
                             (m) =>
                               m.examinationId === currentExam.id &&
@@ -1694,6 +1936,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                 )}
                                 {examSubjectsList.map((paper) => {
                                   const m = row.subjectMarks[paper.subjectName];
+                                  if (m?.notEnrolled) {
+                                    return (
+                                      <td key={paper.subjectName} className="py-2.5 px-2 text-center">
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 font-semibold text-[10px]">
+                                          N/A
+                                        </span>
+                                      </td>
+                                    );
+                                  }
                                   if (m && m.obtainedMarks !== null) {
                                     return (
                                       <td key={paper.subjectName} className="py-2.5 px-2 text-center font-mono">
@@ -2141,6 +2392,81 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               </div>
             </div>
 
+            {/* Step 4: Multi-Student & Group-Wise Subject Assignment (Class IX-B, IX-D, X-B, X-D & Mixed Electives) */}
+            <div className="space-y-3 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200 text-xs">
+                <div className="flex items-start gap-2.5">
+                  <span className="p-2 bg-indigo-700 text-white rounded-xl shrink-0">
+                    <Layers className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="font-bold text-indigo-950">
+                      Student-Wise & Group-Wise Elective Subjects (Class IX-B, IX-D, X-B, X-D)
+                    </div>
+                    <div className="text-[11px] text-indigo-800">
+                      Assign different subjects to multiple students in one click before creating the exam (or configure right after creating).
+                      {draftSubjectGroups.length > 0 && (
+                        <strong className="ml-1 text-emerald-800">
+                          • {draftSubjectGroups.length} Group(s) Configured ({Object.keys(draftStudentSubjectMap).length} Students)
+                        </strong>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateGroupsPanel((v) => !v)}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-xs shrink-0"
+                >
+                  {showCreateGroupsPanel || hasElectiveClassSelected
+                    ? showCreateGroupsPanel
+                      ? 'Hide Group Builder'
+                      : 'Open Group Builder'
+                    : 'Configure Student Subject Groups'}
+                </button>
+              </div>
+
+              {(showCreateGroupsPanel || hasElectiveClassSelected) && draftAvailablePapers.length > 0 && (
+                <StudentSubjectGroupsPanel
+                  classes={classes}
+                  students={allStudents}
+                  availableSubjects={draftAvailablePapers}
+                  allowedClassIds={examFormClassIds}
+                  initialClassId={
+                    examFormClassIds.find((cid) => {
+                      const cls = classes.find((c) => c.id === cid);
+                      return cls ? isElectiveClassName(cls.name) : false;
+                    }) ||
+                    examFormClassIds[0] ||
+                    selectedClassId
+                  }
+                  initialSectionId={
+                    examFormSectionScope !== 'ALL' ? examFormSectionScope : 'B'
+                  }
+                  studentSubjectMap={draftStudentSubjectMap}
+                  subjectGroups={draftSubjectGroups}
+                  examTitle={examFormName || examFormCategory}
+                  onSaveMapping={(
+                    nextMap,
+                    nextGroups,
+                    saveToProfiles,
+                    affectedStudentIds,
+                    assignedGroupName,
+                    assignedSubjects
+                  ) => {
+                    setDraftStudentSubjectMap(nextMap);
+                    setDraftSubjectGroups(nextGroups);
+                    handlePersistStudentProfileGroups(
+                      saveToProfiles,
+                      affectedStudentIds,
+                      assignedGroupName,
+                      assignedSubjects
+                    );
+                  }}
+                />
+              )}
+            </div>
+
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="submit"
@@ -2162,10 +2488,10 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   </span>
                   <div>
                     <h4 className="text-sm font-bold text-emerald-950">
-                      Class & Section Excel Marks Templates Ready ({justCreatedExams.length} Class{justCreatedExams.length > 1 ? 'es' : ''})
+                      Class, Section & Group-Wise Excel Marks Templates Ready ({justCreatedExams.length} Class{justCreatedExams.length > 1 ? 'es' : ''})
                     </h4>
                     <p className="text-xs text-emerald-800">
-                      Export any class/section template below. Every sheet already includes student details (Roll #, GR #, Name, Father Name), allowed subjects, and auto-calculating Total, Percentage & Grade columns.
+                      Export Section Templates or click <strong>Assign Groups</strong> & <strong>Group .xlsx</strong> for mixed-elective sections (Class IX-B, IX-D, X-B, X-D) to generate separate sheets per student group.
                     </p>
                   </div>
                 </div>
@@ -2187,14 +2513,20 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   const activeSec =
                     templateSectionByExam[ex.id] ||
                     (ex.sectionId === 'ALL' ? availableSecList[0] || 'A' : ex.sectionId);
+                  const isElective = isElectiveClassName(clsObj.name);
                   return (
                     <div
                       key={ex.id}
                       className="bg-white border border-emerald-200 rounded-xl p-3 flex flex-col justify-between gap-2 text-xs"
                     >
                       <div>
-                        <div className="font-bold text-slate-900">
-                          {clsObj.name} — {ex.name}
+                        <div className="font-bold text-slate-900 flex items-center justify-between gap-1">
+                          <span>{clsObj.name} — {ex.name}</span>
+                          {(ex.subjectGroups?.length || 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                              {ex.subjectGroups!.length} Groups
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500">
                           {ex.subjects.length} Subjects • Grand Total: {ex.totalExamMarks}
@@ -2226,9 +2558,32 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                           className="flex-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg text-[11px] flex items-center justify-center gap-1"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Export Template</span>
+                          <span>Template</span>
                         </button>
                       </div>
+                      {(isElective || (ex.subjectGroups?.length || 0) > 0) && (
+                        <div className="flex items-center gap-1.5 pt-1 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGroupModalSectionScope(activeSec === 'ALL' ? (availableSecList.includes('B') ? 'B' : 'ALL') : activeSec);
+                              setGroupModalExamId(ex.id);
+                            }}
+                            className="flex-1 px-2 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 font-bold rounded-lg text-[11px] flex items-center justify-center gap-1"
+                          >
+                            <Layers className="w-3 h-3" />
+                            <span>Assign Groups</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadGroupTemplate(ex, clsObj.id, activeSec)}
+                            className="flex-1 px-2 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-lg text-[11px] flex items-center justify-center gap-1"
+                          >
+                            <FileSpreadsheet className="w-3 h-3" />
+                            <span>Group .xlsx</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2308,7 +2663,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                             {ex.passingPercentage ?? 60}%
                           </td>
                           <td className="py-3 px-3">
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
                               <select
                                 value={chosenSec}
                                 onChange={(e) =>
@@ -2337,6 +2692,29 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                 <Download className="w-3 h-3" />
                                 <span>Template</span>
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGroupModalSectionScope(chosenSec);
+                                  setGroupModalExamId(ex.id);
+                                }}
+                                title="Assign Student-Wise / Group-Wise Subjects"
+                                className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg font-bold text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <Layers className="w-3 h-3" />
+                                <span>Groups{(ex.subjectGroups?.length || 0) > 0 ? ` (${ex.subjectGroups!.length})` : ''}</span>
+                              </button>
+                              {(isElectiveClassName(cls?.name || '') || (ex.subjectGroups?.length || 0) > 0) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadGroupTemplate(ex, ex.classId, chosenSec)}
+                                  title="Download Group-Wise Excel Template"
+                                  className="px-2 py-1 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg font-bold text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  <FileSpreadsheet className="w-3 h-3" />
+                                  <span>Group .xlsx</span>
+                                </button>
+                              )}
                             </div>
                           </td>
                           <td className="py-3 px-3 text-right space-x-2 whitespace-nowrap">
@@ -2414,17 +2792,27 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                     Step 1: Need the template for {selectedClass?.name} - Section {selectedSectionId}?
                   </div>
                   <div className="text-[11px] text-emerald-800 mt-0.5">
-                    Includes all active students, Roll #, Admission #, Father Name, allowed subjects, and auto-calculated Total, Percentage & Grade.
+                    Includes all active students, Roll #, Admission #, Father Name, allowed subjects, and auto-calculated Total, Percentage & Grade. Supports both <strong>Section</strong> & <strong>Group-Wise (.xlsx)</strong> multi-sheet templates.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadExamTemplate(currentExam, selectedClassId, selectedSectionId)}
-                  className="px-3.5 py-2 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold rounded-xl flex items-center gap-1.5 shrink-0 shadow-xs"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Section Template</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadExamTemplate(currentExam, selectedClassId, selectedSectionId)}
+                    className="px-3.5 py-2 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold rounded-xl flex items-center gap-1.5 shadow-xs"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Section Template</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadGroupTemplate(currentExam, selectedClassId, selectedSectionId)}
+                    className="px-3.5 py-2 bg-indigo-700 hover:bg-indigo-800 text-white font-bold rounded-xl flex items-center gap-1.5 shadow-xs"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>Group-Wise Template</span>
+                  </button>
+                </div>
               </div>
 
               <div className="p-5 rounded-xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 text-center space-y-2">
@@ -2518,6 +2906,10 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                   {cell?.error ? (
                                     <span className="text-rose-700 font-bold" title={cell.error}>
                                       Err
+                                    </span>
+                                  ) : cell?.notEnrolled && cell?.obtainedMarks === null ? (
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 text-[10px]">
+                                      N/A
                                     </span>
                                   ) : cell?.obtainedMarks !== null && cell?.obtainedMarks !== undefined ? (
                                     <span className="font-bold text-slate-800">
@@ -2644,7 +3036,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {examSubjectsList.map((p) => {
+                  {getStudentEnrolledPapers(currentExam, previewStudentCard.student).map((p) => {
                     const m = previewStudentCard.subjectMarks[p.subjectName];
                     const has = m && m.obtainedMarks !== null;
                     return (
@@ -2730,6 +3122,59 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
           </div>
         </div>
       )}
+      {/* Student-Wise & Group-Wise Subject Assignment Modal (For Existing or Newly Created Exams) */}
+      {groupModalExamId && (() => {
+        const modalExam = allExams.find((ex) => ex.id === groupModalExamId);
+        if (!modalExam) return null;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-5">
+            <div className="max-w-5xl w-full max-h-[92vh] overflow-y-auto rounded-2xl shadow-2xl">
+              <StudentSubjectGroupsPanel
+                classes={classes}
+                students={allStudents}
+                availableSubjects={modalExam.subjects.map((s) => ({
+                  subjectName: s.subjectName,
+                  totalMarks: s.totalMarks,
+                }))}
+                allowedClassIds={[modalExam.classId]}
+                initialClassId={modalExam.classId}
+                initialSectionId={
+                  modalExam.sectionId !== 'ALL' ? modalExam.sectionId : groupModalSectionScope || 'ALL'
+                }
+                studentSubjectMap={modalExam.studentSubjectMap || {}}
+                subjectGroups={modalExam.subjectGroups || []}
+                examTitle={modalExam.name}
+                onSaveMapping={(
+                  nextMap,
+                  nextGroups,
+                  saveToProfiles,
+                  affectedIds,
+                  grpName,
+                  assignedSubjs
+                ) =>
+                  handleSaveExamMappingForExistingExam(
+                    modalExam.id,
+                    nextMap,
+                    nextGroups,
+                    saveToProfiles,
+                    affectedIds,
+                    grpName,
+                    assignedSubjs
+                  )
+                }
+                onExportGroupTemplate={(grp, clsId, secScope) =>
+                  handleDownloadGroupTemplate(modalExam, clsId, secScope, grp)
+                }
+                onExportSectionSmartTemplate={(clsId, secScope) =>
+                  handleDownloadExamTemplate(modalExam, clsId, secScope)
+                }
+                onClose={() => setGroupModalExamId(null)}
+              />
+            </div>
+          </div>
+        );
+      })()}
+
       <AdminPasswordConfirmModal
         isOpen={Boolean(pendingDeleteExam)}
         title={`Delete Examination: ${pendingDeleteExam?.name || ''}?`}

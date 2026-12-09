@@ -1,5 +1,53 @@
 import * as XLSX from 'xlsx';
-import { ClassGrade, Examination, Student, StudentMarkRecord, User } from '../types';
+import { ClassGrade, Examination, ExamSubjectGroup, Student, StudentMarkRecord, User } from '../types';
+
+export function isElectiveClassName(className: string): boolean {
+  const n = className.trim().toLowerCase();
+  return /\b(ix|9|x|10)\b/.test(n) && !/\b(xi|xii|11|12|v|vi|vii|viii)\b/.test(n.replace(/\b(ix|x)\b/g, ''));
+}
+
+export function isElectivePriorityScope(className: string, sectionId: string): boolean {
+  if (!isElectiveClassName(className)) return false;
+  const s = sectionId.trim().toUpperCase();
+  return s === 'B' || s === 'D' || s === 'ALL';
+}
+
+export function isStudentEnrolledInPaper(
+  exam: Examination,
+  student: Student,
+  subjectName: string
+): boolean {
+  const key = subjectName.trim().toLowerCase();
+  const examList = exam.studentSubjectMap?.[student.id];
+  if (Array.isArray(examList)) {
+    return examList.some((s) => s.trim().toLowerCase() === key);
+  }
+  if (Array.isArray(student.enrolledSubjects) && student.enrolledSubjects.length > 0) {
+    const examPaperKeys = new Set((exam.subjects || []).map((p) => p.subjectName.trim().toLowerCase()));
+    const hasOverlap = student.enrolledSubjects.some((es) => examPaperKeys.has(es.trim().toLowerCase()));
+    if (hasOverlap) {
+      return student.enrolledSubjects.some((s) => s.trim().toLowerCase() === key);
+    }
+  }
+  return true;
+}
+
+export function getStudentEnrolledPapers(
+  exam: Examination,
+  student: Student
+): Examination['subjects'] {
+  const papers = exam.subjects || [];
+  const filtered = papers.filter((p) => isStudentEnrolledInPaper(exam, student, p.subjectName));
+  return filtered.length > 0 || Array.isArray(exam.studentSubjectMap?.[student.id]) ? filtered : papers;
+}
+
+export function getStudentExamGroupLabel(exam: Examination, student: Student): string {
+  const grp = (exam.subjectGroups || []).find((g) => g.studentIds.includes(student.id));
+  if (grp) return grp.name;
+  if (student.subjectGroupName) return student.subjectGroupName;
+  if (exam.studentSubjectMap?.[student.id]) return 'Custom Subjects';
+  return 'All Subjects';
+}
 
 export interface ParsedExamSubjectCell {
   subjectName: string;
@@ -9,6 +57,7 @@ export interface ParsedExamSubjectCell {
   percentage: number | null;
   grade: string;
   allowed: boolean;
+  notEnrolled?: boolean;
   error?: string;
 }
 
@@ -80,14 +129,15 @@ function sortStudentsByRoll(students: Student[]): Student[] {
 function buildSectionMarksSheet(
   exam: Examination,
   classObj: ClassGrade,
-  sectionId: string,
+  sectionLabel: string,
   sectionStudents: Student[],
-  existingMarks: StudentMarkRecord[]
+  existingMarks: StudentMarkRecord[],
+  customPapers?: Examination['subjects'],
+  groupTitle?: string
 ): XLSX.WorkSheet {
-  const papers = exam.subjects || [];
+  const papers = customPapers && customPapers.length > 0 ? customPapers : exam.subjects || [];
   const passingPct = exam.passingPercentage ?? 60;
-  const grandTotal =
-    exam.totalExamMarks ?? papers.reduce((sum, p) => sum + (Number(p.totalMarks) || 0), 0);
+  const fullPapersGrandTotal = papers.reduce((sum, p) => sum + (Number(p.totalMarks) || 0), 0);
 
   const sortedStudents = sortStudentsByRoll(sectionStudents);
 
@@ -98,6 +148,7 @@ function buildSectionMarksSheet(
     "Father's Name",
     'Class',
     'Section',
+    'Subject Group',
     'Exam Name',
     ...papers.map((p) => `${p.subjectName} (Max: ${p.totalMarks})`),
     'Total Obtained',
@@ -107,20 +158,24 @@ function buildSectionMarksSheet(
     'Result',
   ];
 
+  const bannerTitle = groupTitle
+    ? `GREEN ISLAND FOUNDATION SCHOOL — GROUP MARKS TEMPLATE (${groupTitle.toUpperCase()})`
+    : 'GREEN ISLAND FOUNDATION SCHOOL — CLASS & SECTION EXAM MARKS TEMPLATE';
+
   const aoa: any[][] = [
-    ['GREEN ISLAND FOUNDATION SCHOOL — CLASS & SECTION EXAM MARKS TEMPLATE'],
+    [bannerTitle],
     [
-      `Exam: ${exam.name} | Term: ${exam.category} | Date: ${exam.date} | Class: ${classObj.name} | Section: Section ${sectionId} | Passing %: ${passingPct}% | Grand Total: ${grandTotal}`,
+      `Exam: ${exam.name} | Term: ${exam.category} | Date: ${exam.date} | Class: ${classObj.name} | Scope: ${sectionLabel}${groupTitle ? ` | Group: ${groupTitle}` : ''} | Passing %: ${passingPct}%`,
     ],
     [
-      'Instructions: Enter obtained marks (numbers only, 0 to Max Marks) in each subject column. Total Obtained, Percentage (%), Grade & Result calculate automatically.',
+      'Instructions: Enter obtained marks (0 to Max Marks) in active subject columns. Leave "N/A" subjects blank/untouched — Student Total, Percentage (%), Grade & Result calculate automatically.',
     ],
     headers,
   ];
 
-  const firstSubjColIdx = 7;
-  const lastSubjColIdx = 7 + Math.max(0, papers.length - 1);
-  const totalObtColIdx = 7 + papers.length;
+  const firstSubjColIdx = 8;
+  const lastSubjColIdx = 8 + Math.max(0, papers.length - 1);
+  const totalObtColIdx = 8 + papers.length;
   const examMaxColIdx = totalObtColIdx + 1;
   const pctColIdx = totalObtColIdx + 2;
 
@@ -138,10 +193,11 @@ function buildSectionMarksSheet(
             id: '__sample__',
             rollNo: '01',
             admissionNo: 'SAMPLE-NO-STUDENTS',
-            name: 'No active students in this section yet',
+            name: 'No active students in this group/section yet',
             fatherName: '-',
             className: classObj.name,
-            sectionName: `Section ${sectionId}`,
+            sectionId: sectionLabel.replace(/^Section\s+/i, ''),
+            sectionName: sectionLabel,
           } as Student,
         ];
 
@@ -151,9 +207,19 @@ function buildSectionMarksSheet(
 
     let existingTotalObt = 0;
     let hasAnyExisting = false;
+    let studentMaxTotal = 0;
 
     const subjectCells = papers.map((paper) => {
-      if (isSample) return '';
+      if (isSample) {
+        studentMaxTotal += Number(paper.totalMarks) || 0;
+        return '';
+      }
+      const enrolled = customPapers ? true : isStudentEnrolledInPaper(exam, std, paper.subjectName);
+      if (!enrolled) {
+        return 'N/A';
+      }
+      studentMaxTotal += Number(paper.totalMarks) || 0;
+
       const found = existingMarks.find(
         (m) =>
           m.examinationId === exam.id &&
@@ -169,10 +235,13 @@ function buildSectionMarksSheet(
       return '';
     });
 
+    const effectiveStudentTotal = studentMaxTotal > 0 ? studentMaxTotal : fullPapersGrandTotal;
     const subjRange =
       papers.length > 0 ? `${firstSubjCol}${excelRow}:${lastSubjCol}${excelRow}` : '';
     const existingPct =
-      hasAnyExisting && grandTotal > 0 ? Math.round((existingTotalObt / grandTotal) * 1000) / 10 : null;
+      hasAnyExisting && effectiveStudentTotal > 0
+        ? Math.round((existingTotalObt / effectiveStudentTotal) * 1000) / 10
+        : null;
     const existingGradeInfo = calculateExamGradeInfo(existingPct, passingPct);
 
     const totalObtCell =
@@ -186,7 +255,7 @@ function buildSectionMarksSheet(
 
     const pctCell = {
       t: hasAnyExisting && existingPct !== null ? 'n' : 's',
-      f: `IF(${totalObtCol}${excelRow}="","",ROUND(${totalObtCol}${excelRow}/${examMaxCol}${excelRow}*100,1))`,
+      f: `IF(OR(${totalObtCol}${excelRow}="",${examMaxCol}${excelRow}<=0),"",ROUND(${totalObtCol}${excelRow}/${examMaxCol}${excelRow}*100,1))`,
       v: hasAnyExisting && existingPct !== null ? existingPct : '',
     };
 
@@ -202,17 +271,21 @@ function buildSectionMarksSheet(
       v: hasAnyExisting && existingGradeInfo.result !== 'PENDING' ? existingGradeInfo.result : '',
     };
 
+    const secDisplay = std.sectionId ? `Section ${std.sectionId}` : sectionLabel;
+    const grpLabel = isSample ? groupTitle || 'All Subjects' : groupTitle || getStudentExamGroupLabel(exam, std);
+
     aoa.push([
       std.rollNo,
       std.admissionNo,
       std.name,
       std.fatherName,
       classObj.name,
-      `Section ${sectionId}`,
+      secDisplay,
+      grpLabel,
       exam.name,
       ...subjectCells,
       totalObtCell,
-      grandTotal,
+      effectiveStudentTotal,
       pctCell,
       gradeCell,
       resultCell,
@@ -225,8 +298,9 @@ function buildSectionMarksSheet(
     { wch: 19 }, // Admission No
     { wch: 24 }, // Student Name
     { wch: 22 }, // Father's Name
-    { wch: 12 }, // Class
-    { wch: 12 }, // Section
+    { wch: 11 }, // Class
+    { wch: 11 }, // Section
+    { wch: 18 }, // Subject Group
     { wch: 22 }, // Exam Name
     ...papers.map((p) => ({ wch: Math.max(16, p.subjectName.length + 12) })),
     { wch: 15 }, // Total Obtained
@@ -236,7 +310,6 @@ function buildSectionMarksSheet(
     { wch: 11 }, // Result
   ];
 
-  // Merge top info banners cleanly across table width
   const lastCol = headers.length - 1;
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } },
@@ -290,7 +363,7 @@ export function exportExamSectionTemplateWorkbook(
 
   const wb = XLSX.utils.book_new();
   const sheetName = `Sec_${sectionId}_Marks`.slice(0, 31);
-  const wsMain = buildSectionMarksSheet(exam, classObj, sectionId, sectionStudents, existingMarks);
+  const wsMain = buildSectionMarksSheet(exam, classObj, `Section ${sectionId}`, sectionStudents, existingMarks);
   const wsDetails = buildExamDetailsSheet(exam, classObj, `Section ${sectionId}`);
 
   XLSX.utils.book_append_sheet(wb, wsMain, sheetName);
@@ -327,7 +400,7 @@ export function exportExamAllSectionsWorkbook(
     const secStudents = allStudents.filter(
       (s) => s.classId === classObj.id && s.sectionId === sec && s.status === 'Active'
     );
-    const ws = buildSectionMarksSheet(exam, classObj, sec, secStudents, existingMarks);
+    const ws = buildSectionMarksSheet(exam, classObj, `Section ${sec}`, secStudents, existingMarks);
     XLSX.utils.book_append_sheet(wb, ws, `Section_${sec}_Marks`.slice(0, 31));
   });
 
@@ -343,6 +416,159 @@ export function exportExamAllSectionsWorkbook(
   XLSX.writeFile(wb, `GIFS_${safeExam}_${safeCls}_All_Sections_Marks_Template.xlsx`);
 
   return { exportedSections: finalSections };
+}
+
+export function clusterExamStudentGroups(
+  exam: Examination,
+  scopedStudents: Student[]
+): { name: string; subjectNames: string[]; students: Student[] }[] {
+  const papers = exam.subjects || [];
+  const allPaperNames = papers.map((p) => p.subjectName);
+  const explicitGroups: ExamSubjectGroup[] = exam.subjectGroups || [];
+
+  const assignedIds = new Set<string>();
+  const clusters: { name: string; subjectNames: string[]; students: Student[] }[] = [];
+
+  explicitGroups.forEach((grp) => {
+    const grpStudents = scopedStudents.filter((s) => grp.studentIds.includes(s.id));
+    if (grpStudents.length === 0) return;
+    grpStudents.forEach((s) => assignedIds.add(s.id));
+    const validSubjects = grp.subjectNames.filter((sn) =>
+      papers.some((p) => p.subjectName.toLowerCase() === sn.toLowerCase())
+    );
+    clusters.push({
+      name: grp.name,
+      subjectNames: validSubjects.length > 0 ? validSubjects : allPaperNames,
+      students: grpStudents,
+    });
+  });
+
+  // Any remaining students in scope: group by identical enrolled paper sets
+  const remaining = scopedStudents.filter((s) => !assignedIds.has(s.id));
+  if (remaining.length > 0) {
+    const customBuckets = new Map<string, { name: string; subjectNames: string[]; students: Student[] }>();
+    remaining.forEach((s) => {
+      const enrolled = getStudentEnrolledPapers(exam, s).map((p) => p.subjectName);
+      const isFullSet = enrolled.length === allPaperNames.length;
+      const bucketKey = isFullSet ? '__ALL__' : `${s.subjectGroupName || ''}|${enrolled.join('|')}`;
+      if (!customBuckets.has(bucketKey)) {
+        const defaultName = isFullSet
+          ? 'General (All Subjects)'
+          : s.subjectGroupName || `Group ${customBuckets.size + clusters.length + 1}`;
+        customBuckets.set(bucketKey, {
+          name: defaultName,
+          subjectNames: enrolled.length > 0 ? enrolled : allPaperNames,
+          students: [],
+        });
+      }
+      customBuckets.get(bucketKey)!.students.push(s);
+    });
+    customBuckets.forEach((val) => clusters.push(val));
+  }
+
+  return clusters;
+}
+
+export function exportExamGroupWiseWorkbook(
+  exam: Examination,
+  classObj: ClassGrade,
+  sectionScope: string, // 'ALL' or 'B' or 'D'
+  allStudents: Student[],
+  existingMarks: StudentMarkRecord[],
+  targetGroup?: ExamSubjectGroup
+): { exportedGroups: string[] } {
+  const papers = exam.subjects || [];
+  const scopedStudents = allStudents.filter(
+    (s) =>
+      s.classId === classObj.id &&
+      s.status === 'Active' &&
+      (sectionScope === 'ALL' || s.sectionId === sectionScope)
+  );
+
+  const wb = XLSX.utils.book_new();
+  const usedSheetNames = new Set<string>();
+  const exportedGroups: string[] = [];
+
+  const makeUniqueSheetName = (raw: string): string => {
+    const clean = raw.replace(/[\\/?*[\]:]/g, '_').trim() || 'Group';
+    let candidate = clean.slice(0, 31);
+    let idx = 2;
+    while (usedSheetNames.has(candidate.toLowerCase())) {
+      const suffix = `_${idx}`;
+      candidate = `${clean.slice(0, 31 - suffix.length)}${suffix}`;
+      idx++;
+    }
+    usedSheetNames.add(candidate.toLowerCase());
+    return candidate;
+  };
+
+  if (targetGroup) {
+    const grpStudents = scopedStudents.filter((s) => targetGroup.studentIds.includes(s.id));
+    const grpPapers = papers.filter((p) =>
+      targetGroup.subjectNames.some((sn) => sn.toLowerCase() === p.subjectName.toLowerCase())
+    );
+    const secText = sectionScope === 'ALL' ? 'All Sections' : `Section ${sectionScope}`;
+    const ws = buildSectionMarksSheet(
+      exam,
+      classObj,
+      secText,
+      grpStudents,
+      existingMarks,
+      grpPapers.length > 0 ? grpPapers : papers,
+      targetGroup.name
+    );
+    const sheetName = makeUniqueSheetName(`${sectionScope !== 'ALL' ? `Sec_${sectionScope}_` : ''}${targetGroup.name}`);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    exportedGroups.push(targetGroup.name);
+  } else {
+    const clusters = clusterExamStudentGroups(exam, scopedStudents);
+    const groupsToExport =
+      clusters.length > 0
+        ? clusters
+        : [
+            {
+              name: 'All Students',
+              subjectNames: papers.map((p) => p.subjectName),
+              students: scopedStudents,
+            },
+          ];
+
+    groupsToExport.forEach((grp) => {
+      const grpPapers = papers.filter((p) =>
+        grp.subjectNames.some((sn) => sn.toLowerCase() === p.subjectName.toLowerCase())
+      );
+      const secText = sectionScope === 'ALL' ? 'All Sections' : `Section ${sectionScope}`;
+      const ws = buildSectionMarksSheet(
+        exam,
+        classObj,
+        secText,
+        grp.students,
+        existingMarks,
+        grpPapers.length > 0 ? grpPapers : papers,
+        grp.name
+      );
+      const sheetName = makeUniqueSheetName(`${sectionScope !== 'ALL' ? `Sec_${sectionScope}_` : ''}${grp.name}`);
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      exportedGroups.push(grp.name);
+    });
+  }
+
+  const wsDetails = buildExamDetailsSheet(
+    exam,
+    classObj,
+    `${sectionScope === 'ALL' ? 'All Sections' : `Section ${sectionScope}`} • Groups: ${exportedGroups.join(', ')}`
+  );
+  XLSX.utils.book_append_sheet(wb, wsDetails, 'Exam_Details');
+
+  const safeExam = exam.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const safeCls = classObj.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const scopeTag = sectionScope === 'ALL' ? 'All_Secs' : `Sec_${sectionScope}`;
+  const grpTag = targetGroup
+    ? targetGroup.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')
+    : 'Group_Wise';
+
+  XLSX.writeFile(wb, `GIFS_${safeExam}_${safeCls}_${scopeTag}_${grpTag}_Template.xlsx`);
+  return { exportedGroups };
 }
 
 function normalizeHeaderText(val: any): string {
@@ -406,238 +632,279 @@ export async function parseExamMarksExcelFile(
     (name) => !['exam_details', 'instructions', 'photo_guide'].includes(name.trim().toLowerCase())
   );
 
-  // Prefer a sheet whose name matches the selected Section (e.g. "Section_B_Marks" or "Sec_B_Marks")
-  const secLower = sectionId.trim().toLowerCase();
-  const preferredSheet =
-    candidateSheets.find((name) => {
-      const lower = name.toLowerCase();
-      return (
-        lower.includes(`sec_${secLower}`) ||
-        lower.includes(`section_${secLower}`) ||
-        lower.includes(`sec ${secLower}`) ||
-        lower.includes(`section ${secLower}`)
-      );
-    }) ||
-    candidateSheets[0] ||
-    workbook.SheetNames[0];
-
-  if (!preferredSheet) {
+  if (candidateSheets.length === 0) {
     throw new Error('The uploaded Excel file has no readable worksheets.');
   }
 
-  const sheet = workbook.Sheets[preferredSheet];
-  const aoa = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
-
-  // Locate header row within first 15 rows
-  let headerRowIdx = -1;
-  for (let r = 0; r < Math.min(15, aoa.length); r++) {
-    const row = aoa[r] || [];
-    const normed = row.map(normalizeHeaderText);
-    const hasStudentKey =
-      normed.some((h) => h.includes('roll')) ||
-      normed.some((h) => h.includes('admission') || h.includes('gr #') || h.includes('gr no')) ||
-      normed.some((h) => h.includes('student name'));
-    if (hasStudentKey) {
-      headerRowIdx = r;
-      break;
-    }
-  }
-
-  if (headerRowIdx === -1) {
-    throw new Error(
-      `Could not find student header row (Roll No, Admission No, Student Name) in sheet "${preferredSheet}". Please use the downloaded Exam Marks Template.`
+  const secLower = sectionId.trim().toLowerCase();
+  const matchesTargetSection = (name: string) => {
+    const lower = name.toLowerCase();
+    return (
+      lower.includes(`sec_${secLower}`) ||
+      lower.includes(`section_${secLower}`) ||
+      lower.includes(`sec ${secLower}`) ||
+      lower.includes(`section ${secLower}`)
     );
-  }
+  };
+  const matchesAnotherSection = (name: string) => {
+    const m = name.toLowerCase().match(/(?:^|[^a-z])(?:sec|section)[_ ]?([a-z0-9]+)(?:[^a-z0-9]|$)/i);
+    if (!m) return false;
+    return m[1].toLowerCase() !== secLower;
+  };
 
-  const headerRow = aoa[headerRowIdx] || [];
-  const normHeaders = headerRow.map(normalizeHeaderText);
-
-  const rollColIdx = normHeaders.findIndex((h) => h === 'roll no' || h === 'roll #' || h === 'roll number' || h === 'roll');
-  const admColIdx = normHeaders.findIndex(
-    (h) => h.includes('admission') || h.includes('gr #') || h.includes('gr no') || h === 'gr'
-  );
-  const nameColIdx = normHeaders.findIndex((h) => h === 'student name' || h === 'name' || h === 'student full name');
+  // Pick all sheets matching current section OR all group sheets (excluding sheets explicitly tagged for another section)
+  const matchingSecSheets = candidateSheets.filter(matchesTargetSection);
+  const sheetsToRead =
+    matchingSecSheets.length > 0
+      ? matchingSecSheets
+      : candidateSheets.filter((s) => !matchesAnotherSection(s));
+  const finalSheets = sheetsToRead.length > 0 ? sheetsToRead : [candidateSheets[0]];
 
   const papers = exam.subjects || [];
   const passingPct = exam.passingPercentage ?? 60;
   const grandTotal =
     exam.totalExamMarks ?? papers.reduce((sum, p) => sum + (Number(p.totalMarks) || 0), 0);
 
-  // Map each exam subject to its column index in Excel
-  const subjectColMap = new Map<string, number>();
-  const matchedSubjectNames: string[] = [];
-  const missingSubjectColumns: string[] = [];
-  const lockedSubjectColumns: string[] = [];
-
-  papers.forEach((paper) => {
-    const targetSubj = paper.subjectName.trim().toLowerCase();
-    const colIdx = headerRow.findIndex((cell) => normalizeSubjectHeader(cell) === targetSubj);
-    if (colIdx !== -1) {
-      subjectColMap.set(paper.subjectName, colIdx);
-      matchedSubjectNames.push(paper.subjectName);
-      if (!canEditSubjectFn(paper.subjectName, classId, sectionId)) {
-        lockedSubjectColumns.push(paper.subjectName);
-      }
-    } else {
-      missingSubjectColumns.push(paper.subjectName);
-    }
-  });
-
-  if (matchedSubjectNames.length === 0) {
-    throw new Error(
-      `None of this exam's allowed subjects (${papers.map((p) => p.subjectName).join(', ')}) were found as columns in "${preferredSheet}".`
-    );
-  }
-
+  const matchedSubjectSet = new Set<string>();
+  const lockedSubjectSet = new Set<string>();
   const parsedRows: ParsedExamStudentRow[] = [];
   const recordsToSave: Omit<StudentMarkRecord, 'id'>[] = [];
   const today = new Date().toISOString().split('T')[0];
 
-  for (let r = headerRowIdx + 1; r < aoa.length; r++) {
-    const row = aoa[r] || [];
-    const excelRollNo = rollColIdx !== -1 ? String(row[rollColIdx] ?? '').trim() : '';
-    const excelAdmissionNo = admColIdx !== -1 ? String(row[admColIdx] ?? '').trim() : '';
-    const excelName = nameColIdx !== -1 ? String(row[nameColIdx] ?? '').trim() : '';
+  for (const sheetName of finalSheets) {
+    const sheet = workbook.Sheets[sheetName];
+    const aoa = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
 
-    // Skip empty trailing rows or empty template placeholder row
-    if (!excelRollNo && !excelAdmissionNo && !excelName) continue;
-    if (excelAdmissionNo === 'SAMPLE-NO-STUDENTS') continue;
-
-    const errors: string[] = [];
-    const warnings: string[] = [];
-
-    // Match student inside target class + section
-    const cleanRoll = excelRollNo.replace(/^0+/, '') || excelRollNo;
-    const matchedStudent =
-      (excelAdmissionNo
-        ? sectionStudents.find(
-            (s) => s.admissionNo.trim().toLowerCase() === excelAdmissionNo.toLowerCase()
-          )
-        : undefined) ||
-      (excelRollNo
-        ? sectionStudents.find((s) => {
-            const sr = s.rollNo.trim();
-            return sr.toLowerCase() === excelRollNo.toLowerCase() || (sr.replace(/^0+/, '') || sr) === cleanRoll;
-          })
-        : undefined) ||
-      (excelName
-        ? sectionStudents.find((s) => s.name.trim().toLowerCase() === excelName.toLowerCase())
-        : undefined) ||
-      null;
-
-    if (!matchedStudent) {
-      errors.push(`Student "${excelName || excelRollNo || excelAdmissionNo}" not found in selected Class & Section`);
+    let headerRowIdx = -1;
+    for (let r = 0; r < Math.min(15, aoa.length); r++) {
+      const row = aoa[r] || [];
+      const normed = row.map(normalizeHeaderText);
+      const hasStudentKey =
+        normed.some((h) => h.includes('roll')) ||
+        normed.some((h) => h.includes('admission') || h.includes('gr #') || h.includes('gr no')) ||
+        normed.some((h) => h.includes('student name'));
+      if (hasStudentKey) {
+        headerRowIdx = r;
+        break;
+      }
     }
 
-    const cells: Record<string, ParsedExamSubjectCell> = {};
-    let totalObtained = 0;
-    let totalMaxEntered = 0;
-    let enteredSubjectsCount = 0;
-
-    papers.forEach((paper) => {
-      const colIdx = subjectColMap.get(paper.subjectName);
-      const allowed = canEditSubjectFn(paper.subjectName, classId, sectionId);
-      if (colIdx === undefined) return;
-
-      const parsedVal = parseNumericMarksCell(row[colIdx]);
-      let cellError: string | undefined;
-
-      if (parsedVal.invalid) {
-        cellError = `${paper.subjectName}: "${parsedVal.rawText}" is not a valid number`;
-        errors.push(cellError);
-      } else if (parsedVal.value !== null) {
-        if (parsedVal.value < 0 || parsedVal.value > paper.totalMarks) {
-          cellError = `${paper.subjectName}: ${parsedVal.value} exceeds Max Marks (${paper.totalMarks})`;
-          errors.push(cellError);
-        }
+    if (headerRowIdx === -1) {
+      if (finalSheets.length === 1) {
+        throw new Error(
+          `Could not find student header row (Roll No, Admission No, Student Name) in sheet "${sheetName}". Please use the downloaded Exam Marks Template.`
+        );
       }
+      continue;
+    }
 
-      const pct =
-        parsedVal.value !== null && !cellError
-          ? Math.round((parsedVal.value / paper.totalMarks) * 100)
-          : null;
-      const gradeInfo = calculateExamGradeInfo(pct, passingPct);
+    const headerRow = aoa[headerRowIdx] || [];
+    const normHeaders = headerRow.map(normalizeHeaderText);
 
-      cells[paper.subjectName] = {
-        subjectName: paper.subjectName,
-        totalMarks: paper.totalMarks,
-        obtainedMarks: cellError ? null : parsedVal.value,
-        rawInput: parsedVal.rawText,
-        percentage: pct,
-        grade: gradeInfo.grade,
-        allowed,
-        error: cellError,
-      };
+    const rollColIdx = normHeaders.findIndex((h) => h === 'roll no' || h === 'roll #' || h === 'roll number' || h === 'roll');
+    const admColIdx = normHeaders.findIndex(
+      (h) => h.includes('admission') || h.includes('gr #') || h.includes('gr no') || h === 'gr'
+    );
+    const nameColIdx = normHeaders.findIndex((h) => h === 'student name' || h === 'name' || h === 'student full name');
 
-      if (parsedVal.value !== null && !cellError) {
-        if (allowed) {
-          totalObtained += parsedVal.value;
-          totalMaxEntered += paper.totalMarks;
-          enteredSubjectsCount++;
-        } else {
-          warnings.push(`${paper.subjectName} skipped (not assigned to your account)`);
+    const subjectColMap = new Map<string, number>();
+    papers.forEach((paper) => {
+      const targetSubj = paper.subjectName.trim().toLowerCase();
+      const colIdx = headerRow.findIndex((cell) => normalizeSubjectHeader(cell) === targetSubj);
+      if (colIdx !== -1) {
+        subjectColMap.set(paper.subjectName, colIdx);
+        matchedSubjectSet.add(paper.subjectName);
+        if (!canEditSubjectFn(paper.subjectName, classId, sectionId)) {
+          lockedSubjectSet.add(paper.subjectName);
         }
       }
     });
 
-    const overallPct =
-      totalMaxEntered > 0 ? Math.round((totalObtained / totalMaxEntered) * 100) : null;
-    const overallInfo = calculateExamGradeInfo(overallPct, passingPct);
-    const isValid = errors.length === 0 && Boolean(matchedStudent);
+    if (subjectColMap.size === 0) {
+      continue;
+    }
 
-    if (isValid && matchedStudent) {
+    for (let r = headerRowIdx + 1; r < aoa.length; r++) {
+      const row = aoa[r] || [];
+      const excelRollNo = rollColIdx !== -1 ? String(row[rollColIdx] ?? '').trim() : '';
+      const excelAdmissionNo = admColIdx !== -1 ? String(row[admColIdx] ?? '').trim() : '';
+      const excelName = nameColIdx !== -1 ? String(row[nameColIdx] ?? '').trim() : '';
+
+      if (!excelRollNo && !excelAdmissionNo && !excelName) continue;
+      if (excelAdmissionNo === 'SAMPLE-NO-STUDENTS') continue;
+
+      const errors: string[] = [];
+      const warnings: string[] = [];
+
+      const cleanRoll = excelRollNo.replace(/^0+/, '') || excelRollNo;
+      const matchedStudent =
+        (excelAdmissionNo
+          ? sectionStudents.find(
+              (s) => s.admissionNo.trim().toLowerCase() === excelAdmissionNo.toLowerCase()
+            )
+          : undefined) ||
+        (excelRollNo
+          ? sectionStudents.find((s) => {
+              const sr = s.rollNo.trim();
+              return sr.toLowerCase() === excelRollNo.toLowerCase() || (sr.replace(/^0+/, '') || sr) === cleanRoll;
+            })
+          : undefined) ||
+        (excelName
+          ? sectionStudents.find((s) => s.name.trim().toLowerCase() === excelName.toLowerCase())
+          : undefined) ||
+        null;
+
+      if (!matchedStudent) {
+        errors.push(`Student "${excelName || excelRollNo || excelAdmissionNo}" not found in selected Class & Section`);
+      }
+
+      const cells: Record<string, ParsedExamSubjectCell> = {};
+      let totalObtained = 0;
+      let totalMaxEntered = 0;
+      let enteredSubjectsCount = 0;
+
       papers.forEach((paper) => {
-        const cell = cells[paper.subjectName];
-        if (!cell || !cell.allowed || cell.obtainedMarks === null) return;
-        const isLow = cell.percentage !== null && cell.percentage < passingPct;
-        recordsToSave.push({
-          examinationId: exam.id,
-          studentId: matchedStudent.id,
-          studentName: matchedStudent.name,
-          rollNo: matchedStudent.rollNo,
-          classId,
-          sectionId,
+        const colIdx = subjectColMap.get(paper.subjectName);
+        const allowed = canEditSubjectFn(paper.subjectName, classId, sectionId);
+        if (colIdx === undefined) return;
+
+        const enrolled = matchedStudent
+          ? isStudentEnrolledInPaper(exam, matchedStudent, paper.subjectName)
+          : true;
+
+        const parsedVal = parseNumericMarksCell(row[colIdx]);
+        let cellError: string | undefined;
+
+        if (!enrolled && parsedVal.value === null && !parsedVal.invalid) {
+          cells[paper.subjectName] = {
+            subjectName: paper.subjectName,
+            totalMarks: paper.totalMarks,
+            obtainedMarks: null,
+            rawInput: 'N/A',
+            percentage: null,
+            grade: 'N/A',
+            allowed,
+            notEnrolled: true,
+          };
+          return;
+        }
+
+        if (parsedVal.invalid) {
+          cellError = `${paper.subjectName}: "${parsedVal.rawText}" is not a valid number`;
+          errors.push(cellError);
+        } else if (parsedVal.value !== null) {
+          if (parsedVal.value < 0 || parsedVal.value > paper.totalMarks) {
+            cellError = `${paper.subjectName}: ${parsedVal.value} exceeds Max Marks (${paper.totalMarks})`;
+            errors.push(cellError);
+          }
+        }
+
+        const pct =
+          parsedVal.value !== null && !cellError
+            ? Math.round((parsedVal.value / paper.totalMarks) * 100)
+            : null;
+        const gradeInfo = calculateExamGradeInfo(pct, passingPct);
+
+        cells[paper.subjectName] = {
           subjectName: paper.subjectName,
           totalMarks: paper.totalMarks,
-          obtainedMarks: cell.obtainedMarks,
-          percentage: cell.percentage,
-          grade: cell.grade,
-          remarks: isLow
-            ? `Obtained below ${passingPct}%. Needs academic support.`
-            : 'Satisfactory result.',
-          teacherId: currentUser?.id || 'staff',
-          teacherName: currentUser?.name || 'Authorized Staff',
-          date: today,
+          obtainedMarks: cellError ? null : parsedVal.value,
+          rawInput: parsedVal.rawText,
+          percentage: pct,
+          grade: gradeInfo.grade,
+          allowed,
+          notEnrolled: !enrolled,
+          error: cellError,
+        };
+
+        if (parsedVal.value !== null && !cellError) {
+          if (allowed) {
+            totalObtained += parsedVal.value;
+            totalMaxEntered += paper.totalMarks;
+            enteredSubjectsCount++;
+          } else {
+            warnings.push(`${paper.subjectName} skipped (not assigned to your account)`);
+          }
+        }
+      });
+
+      const overallPct =
+        totalMaxEntered > 0 ? Math.round((totalObtained / totalMaxEntered) * 100) : null;
+      const overallInfo = calculateExamGradeInfo(overallPct, passingPct);
+      const isValid = errors.length === 0 && Boolean(matchedStudent);
+
+      if (isValid && matchedStudent) {
+        papers.forEach((paper) => {
+          const cell = cells[paper.subjectName];
+          if (!cell || !cell.allowed || cell.obtainedMarks === null) return;
+          const isLow = cell.percentage !== null && cell.percentage < passingPct;
+          recordsToSave.push({
+            examinationId: exam.id,
+            studentId: matchedStudent.id,
+            studentName: matchedStudent.name,
+            rollNo: matchedStudent.rollNo,
+            classId,
+            sectionId,
+            subjectName: paper.subjectName,
+            totalMarks: paper.totalMarks,
+            obtainedMarks: cell.obtainedMarks,
+            percentage: cell.percentage,
+            grade: cell.grade,
+            remarks: isLow
+              ? `Obtained below ${passingPct}%. Needs academic support.`
+              : 'Satisfactory result.',
+            teacherId: currentUser?.id || 'staff',
+            teacherName: currentUser?.name || 'Authorized Staff',
+            date: today,
+          });
         });
+      }
+
+      const studentEnrolledMax = matchedStudent
+        ? getStudentEnrolledPapers(exam, matchedStudent).reduce((s, p) => s + p.totalMarks, 0)
+        : grandTotal;
+
+      parsedRows.push({
+        rowNumber: r + 1,
+        matchedStudent,
+        excelRollNo,
+        excelAdmissionNo,
+        excelName,
+        cells,
+        totalObtained: Math.round(totalObtained * 100) / 100,
+        totalMaxEntered,
+        examGrandTotal: studentEnrolledMax || grandTotal,
+        overallPct,
+        overallGrade: overallInfo.grade,
+        overallResult: overallInfo.result,
+        enteredSubjectsCount,
+        errors,
+        warnings,
+        isValid,
       });
     }
+  }
 
-    parsedRows.push({
-      rowNumber: r + 1,
-      matchedStudent,
-      excelRollNo,
-      excelAdmissionNo,
-      excelName,
-      cells,
-      totalObtained: Math.round(totalObtained * 100) / 100,
-      totalMaxEntered,
-      examGrandTotal: grandTotal,
-      overallPct,
-      overallGrade: overallInfo.grade,
-      overallResult: overallInfo.result,
-      enteredSubjectsCount,
-      errors,
-      warnings,
-      isValid,
-    });
+  const matchedSubjectNames = papers
+    .map((p) => p.subjectName)
+    .filter((n) => matchedSubjectSet.has(n));
+  const missingSubjectColumns = papers
+    .map((p) => p.subjectName)
+    .filter((n) => !matchedSubjectSet.has(n));
+  const lockedSubjectColumns = Array.from(lockedSubjectSet);
+
+  if (matchedSubjectNames.length === 0) {
+    throw new Error(
+      `None of this exam's allowed subjects (${papers.map((p) => p.subjectName).join(', ')}) were found as columns in "${finalSheets.join(', ')}".`
+    );
   }
 
   if (parsedRows.length === 0) {
-    throw new Error(`No student rows found in sheet "${preferredSheet}".`);
+    throw new Error(`No student rows found in sheet(s): "${finalSheets.join(', ')}".`);
   }
 
   return {
-    sheetUsed: preferredSheet,
+    sheetUsed: finalSheets.join(', '),
     matchedSubjectNames,
     missingSubjectColumns,
     lockedSubjectColumns,

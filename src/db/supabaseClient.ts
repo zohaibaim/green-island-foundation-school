@@ -4,6 +4,7 @@ import {
   ClassGrade,
   DailySubjectMonitoring,
   Examination,
+  ExamSubjectGroup,
   HealthAndHygieneRecord,
   ParentMeeting,
   Student,
@@ -455,7 +456,11 @@ function mapStudentToRow(s: Student) {
   };
 }
 
-function mapRowToStudent(r: any): Student {
+function mapRowToStudent(
+  r: any,
+  localPrev?: Student,
+  cloudElective?: { subjectGroupName?: string; enrolledSubjects?: string[] }
+): Student {
   return {
     id: r.id,
     admissionNo: r.admission_no,
@@ -482,9 +487,62 @@ function mapRowToStudent(r: any): Student {
     remarks: r.remarks || undefined,
     status: r.status || 'Active',
     photoUrl: r.photo_url || undefined,
+    subjectGroupName:
+      r.subject_group_name || cloudElective?.subjectGroupName || localPrev?.subjectGroupName || undefined,
+    enrolledSubjects:
+      Array.isArray(r.enrolled_subjects)
+        ? r.enrolled_subjects
+        : cloudElective?.enrolledSubjects || localPrev?.enrolledSubjects || undefined,
     createdAt: r.created_at || new Date().toISOString(),
     updatedAt: r.updated_at || new Date().toISOString(),
   };
+}
+
+export async function syncElectiveGroupsMetaToSupabase(): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client || missingOptionalTables.has('system_settings')) return;
+  try {
+    const localStudents = readLocalArray<Student>(PORTAL_STORAGE_KEYS.STUDENTS);
+    const localExams = readLocalArray<Examination>(PORTAL_STORAGE_KEYS.EXAMINATIONS);
+
+    const studentGroups: Record<string, { subjectGroupName?: string; enrolledSubjects?: string[] }> = {};
+    localStudents.forEach((s) => {
+      if (s.subjectGroupName || (s.enrolledSubjects && s.enrolledSubjects.length > 0)) {
+        studentGroups[s.id] = {
+          subjectGroupName: s.subjectGroupName,
+          enrolledSubjects: s.enrolledSubjects,
+        };
+      }
+    });
+
+    const examGroups: Record<
+      string,
+      { studentSubjectMap?: Record<string, string[]>; subjectGroups?: ExamSubjectGroup[] }
+    > = {};
+    localExams.forEach((ex) => {
+      if (
+        (ex.studentSubjectMap && Object.keys(ex.studentSubjectMap).length > 0) ||
+        (ex.subjectGroups && ex.subjectGroups.length > 0)
+      ) {
+        examGroups[ex.id] = {
+          studentSubjectMap: ex.studentSubjectMap,
+          subjectGroups: ex.subjectGroups,
+        };
+      }
+    });
+
+    const { error } = await client.from('system_settings').upsert(
+      {
+        id: 'elective_groups_v1',
+        data: { studentGroups, examGroups },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+    if (isMissingTableError(error)) missingOptionalTables.add('system_settings');
+  } catch {
+    // Optional metadata sync
+  }
 }
 
 export async function syncStudentsToSupabase(students: Student[]): Promise<void> {
@@ -509,6 +567,10 @@ export async function syncStudentsToSupabase(students: Student[]): Promise<void>
           await client.from('students').upsert(row, { onConflict: 'admission_no' });
         }
       }
+    }
+
+    if (students.some((s) => s.subjectGroupName || (s.enrolledSubjects && s.enrolledSubjects.length > 0))) {
+      await syncElectiveGroupsMetaToSupabase();
     }
   } catch (e) {
     console.warn('Failed syncing students to Supabase:', e);
@@ -777,6 +839,16 @@ export async function syncExaminationsToSupabase(exams: Examination[]): Promise<
       error = retry.error;
     }
     if (error) console.warn('Supabase examinations upsert error:', error.message);
+
+    if (
+      exams.some(
+        (ex) =>
+          (ex.studentSubjectMap && Object.keys(ex.studentSubjectMap).length > 0) ||
+          (ex.subjectGroups && ex.subjectGroups.length > 0)
+      )
+    ) {
+      await syncElectiveGroupsMetaToSupabase();
+    }
   } catch (e) {
     console.warn('Failed syncing examinations to Supabase:', e);
   } finally {
@@ -1220,16 +1292,33 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
       }
     }
 
+    // Pull elective groups metadata if system_settings exists
+    let cloudElectiveMeta: {
+      studentGroups?: Record<string, { subjectGroupName?: string; enrolledSubjects?: string[] }>;
+      examGroups?: Record<string, { studentSubjectMap?: Record<string, string[]>; subjectGroups?: ExamSubjectGroup[] }>;
+    } = {};
+    if (!missingOptionalTables.has('system_settings')) {
+      const egRes = await client.from('system_settings').select('*').eq('id', 'elective_groups_v1').maybeSingle();
+      if (isMissingTableError(egRes.error)) {
+        missingOptionalTables.add('system_settings');
+      } else if (!egRes.error && egRes.data?.data) {
+        cloudElectiveMeta = egRes.data.data;
+      }
+    }
+
     // 4. First-time cloud seed check: if cloud students is empty AND this device already had pre-sync local students
     const hasPulledBefore = localStorage.getItem(SUPABASE_STORAGE_KEYS.PULLED_ONCE) === 'true';
     const localStudents = readLocalArray<Student>(PORTAL_STORAGE_KEYS.STUDENTS);
+    const localStudentById = new Map(localStudents.map((s) => [s.id, s]));
     if (!studentsRes.error && studentsRes.data) {
       if (studentsRes.data.length === 0 && localStudents.length > 0 && !hasPulledBefore) {
         localStorage.setItem(SUPABASE_STORAGE_KEYS.PULLED_ONCE, 'true');
         await pushAllLocalToSupabase();
       } else {
         localStorage.setItem(SUPABASE_STORAGE_KEYS.PULLED_ONCE, 'true');
-        const mappedStudents = studentsRes.data.map(mapRowToStudent);
+        const mappedStudents = studentsRes.data.map((r: any) =>
+          mapRowToStudent(r, localStudentById.get(r.id), cloudElectiveMeta.studentGroups?.[r.id])
+        );
         writeIfChanged(PORTAL_STORAGE_KEYS.STUDENTS, mappedStudents, changedKeys);
       }
     }
@@ -1320,8 +1409,12 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
           writeIfChanged(PORTAL_STORAGE_KEYS.EXAMINATIONS, [], changedKeys);
         }
       } else {
+        const localExams = readLocalArray<Examination>(PORTAL_STORAGE_KEYS.EXAMINATIONS);
+        const localExamById = new Map(localExams.map((e) => [e.id, e]));
         const mappedExams: Examination[] = examsRes.data.map((ex: any) => {
           const subjectsList = Array.isArray(ex.subjects) ? ex.subjects : [];
+          const localPrev = localExamById.get(ex.id);
+          const cloudEg = cloudElectiveMeta.examGroups?.[ex.id];
           return {
             id: ex.id,
             academicYear: ex.academic_year || '2026-2027',
@@ -1335,6 +1428,12 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
               ex.total_exam_marks ?? subjectsList.reduce((sum: number, s: any) => sum + (Number(s.totalMarks) || 0), 0),
             createdBy: ex.created_by || undefined,
             subjects: subjectsList,
+            studentSubjectMap:
+              ex.student_subject_map || cloudEg?.studentSubjectMap || localPrev?.studentSubjectMap || undefined,
+            subjectGroups:
+              Array.isArray(ex.subject_groups)
+                ? ex.subject_groups
+                : cloudEg?.subjectGroups || localPrev?.subjectGroups || undefined,
             createdAt: ex.created_at || new Date().toISOString(),
           };
         });

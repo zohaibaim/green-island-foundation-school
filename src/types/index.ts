@@ -47,6 +47,8 @@ export interface Student {
   remarks?: string;
   status: StudentStatus;
   photoUrl?: string;
+  subjectGroupName?: string;
+  enrolledSubjects?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -168,6 +170,13 @@ export type ExaminationCategory =
   | 'Subject Assignments'
   | 'Custom Examinations';
 
+export interface ExamSubjectGroup {
+  id: string;
+  name: string;
+  subjectNames: string[];
+  studentIds: string[];
+}
+
 export interface Examination {
   id: string;
   academicYear: string;
@@ -185,6 +194,8 @@ export interface Examination {
     passMarks: number;
     teacherName: string;
   }[];
+  studentSubjectMap?: Record<string, string[]>;
+  subjectGroups?: ExamSubjectGroup[];
   createdAt: string;
 }
 

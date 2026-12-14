@@ -22,7 +22,7 @@ import { ClassesAndTeachersManager } from './components/admin/ClassesAndTeachers
 import { SystemSettingsAndSQL } from './components/admin/SystemSettingsAndSQL';
 import { LoginModal } from './components/auth/LoginModal';
 
-import { LayoutDashboard, AlertTriangle, Users, CalendarCheck, Menu, Lock, GraduationCap, BookOpen, ShieldAlert } from 'lucide-react';
+import { LayoutDashboard, AlertTriangle, Users, CalendarCheck, Menu, Lock, GraduationCap, BookOpen, ShieldAlert, FileText, FileSpreadsheet } from 'lucide-react';
 
 function AppContent() {
   const { isAuthenticated, currentUser, currentRole, targetTabAfterLogin } = useAuth();
@@ -53,6 +53,12 @@ function AppContent() {
     if (currentRole === 'subject_teacher') {
       return ['dashboard', 'academics', 'monitoring', 'complaints'].includes(tab);
     }
+    if (currentRole === 'subject_coordinator') {
+      return ['dashboard', 'reports'].includes(tab);
+    }
+    if (currentRole === 'it_department') {
+      return ['dashboard', 'reports', 'excel_import'].includes(tab);
+    }
     return tab === 'dashboard';
   };
 
@@ -73,7 +79,14 @@ function AppContent() {
   }
 
   const handleSelectStudent = (id: string) => {
-    if (currentRole === 'subject_teacher') return;
+    if (
+      currentRole === 'subject_teacher' ||
+      currentRole === 'subject_coordinator' ||
+      currentRole === 'it_department' ||
+      currentRole === 'general_user'
+    ) {
+      return;
+    }
     setSelectedStudentId(id);
     setActiveTab('portfolio');
     setIsMobileMenuOpen(false);
@@ -258,6 +271,30 @@ function AppContent() {
               <ShieldAlert className={`w-5 h-5 mb-0.5 ${activeTab === 'complaints' ? 'text-emerald-700 stroke-[2.5]' : ''}`} />
               <span>Complaints</span>
             </button>
+          </>
+        ) : currentRole === 'subject_coordinator' || currentRole === 'it_department' ? (
+          <>
+            <button
+              onClick={() => handleTabChange('reports')}
+              className={`flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-medium transition-colors ${
+                activeTab === 'reports' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <FileText className={`w-5 h-5 mb-0.5 ${activeTab === 'reports' ? 'text-emerald-700 stroke-[2.5]' : ''}`} />
+              <span>Reports</span>
+            </button>
+
+            {currentRole === 'it_department' && (
+              <button
+                onClick={() => handleTabChange('excel_import')}
+                className={`flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-medium transition-colors ${
+                  activeTab === 'excel_import' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <FileSpreadsheet className={`w-5 h-5 mb-0.5 ${activeTab === 'excel_import' ? 'text-emerald-700 stroke-[2.5]' : ''}`} />
+                <span>Bulk Excel</span>
+              </button>
+            )}
           </>
         ) : (
           <>

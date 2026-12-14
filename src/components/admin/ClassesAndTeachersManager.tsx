@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { AdminPasswordConfirmModal } from '../common/AdminPasswordConfirmModal';
+import { getMarkExactPercentage } from '../../utils/examExcelUtils';
 
 export const ClassesAndTeachersManager: React.FC = () => {
   const { canAccessAdminSettings, currentRole, switchUser, refreshUsers, currentUser } = useAuth();
@@ -626,7 +627,7 @@ export const ClassesAndTeachersManager: React.FC = () => {
         Subject: m.subjectName,
         Obtained: m.obtainedMarks,
         Total: m.totalMarks,
-        Percentage: m.percentage,
+        Percentage: getMarkExactPercentage(m),
         Grade: m.grade,
         Date: m.date,
       }))
@@ -1047,10 +1048,18 @@ export const ClassesAndTeachersManager: React.FC = () => {
                                 ? 'bg-indigo-100 text-indigo-800'
                                 : u.role === 'class_teacher'
                                 ? 'bg-emerald-100 text-emerald-800'
+                                : u.role === 'subject_coordinator'
+                                ? 'bg-teal-100 text-teal-800'
+                                : u.role === 'it_department'
+                                ? 'bg-cyan-100 text-cyan-800'
                                 : 'bg-blue-100 text-blue-800'
                             }`}
                           >
-                            {u.role.replace('_', ' ')}
+                            {u.role === 'subject_coordinator'
+                              ? 'Coordinator of Subjects'
+                              : u.role === 'it_department'
+                              ? 'IT Department'
+                              : u.role.replace('_', ' ')}
                           </span>
                           <span
                             className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
@@ -1732,10 +1741,22 @@ export const ClassesAndTeachersManager: React.FC = () => {
                 >
                   <option value="class_teacher">Class Teacher (Assigned Class Access)</option>
                   <option value="subject_teacher">Subject Teacher (Subject-Wise Access Only)</option>
+                  <option value="subject_coordinator">Coordinator of Subjects (Dashboard &amp; Class/Subject Reports Only)</option>
+                  <option value="it_department">IT Department (Dashboard, Reports &amp; Bulk Exam Excel)</option>
                   <option value="principal">Principal (School-Wide Monitoring)</option>
                   <option value="admin">Administrator (Full System Control)</option>
                   <option value="general_user">General User (Read-Only Auditor)</option>
                 </select>
+                {teacherForm.role === 'subject_coordinator' && (
+                  <p className="mt-1.5 text-[11px] text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-2.5 py-1.5 font-medium">
+                    Read-only access: Can view School Dashboard and Class-Wise / Subject-Wise Academic Reports only. Cannot modify or delete any data.
+                  </p>
+                )}
+                {teacherForm.role === 'it_department' && (
+                  <p className="mt-1.5 text-[11px] text-cyan-800 bg-cyan-50 border border-cyan-200 rounded-lg px-2.5 py-1.5 font-medium">
+                    Scoped access: Can view Dashboard, generate/export Reports, and upload Bulk Exam Marks Excel files across classes &amp; sections.
+                  </p>
+                )}
               </div>
 
               {teacherForm.role === 'class_teacher' && (

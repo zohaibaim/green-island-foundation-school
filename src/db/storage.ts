@@ -18,6 +18,7 @@ import {
   StudentAlert,
   AlertSeverity,
 } from '../types';
+import { getMarkExactPercentage } from '../utils/examExcelUtils';
 import {
   syncProfileToSupabase,
   deleteProfileFromSupabase,
@@ -872,7 +873,8 @@ export class StorageService {
       studentMarks.forEach((m) => {
         const examDef = examsList.find((ex) => ex.id === m.examinationId);
         const effectiveThresh = examDef?.passingPercentage ?? lowMarksThresh;
-        if (m.obtainedMarks !== null && m.percentage !== null && m.percentage < effectiveThresh) {
+        const exactPct = getMarkExactPercentage(m);
+        if (m.obtainedMarks !== null && exactPct !== null && exactPct < effectiveThresh) {
           const relatedMeeting = parentMeetings.find((pm) => pm.studentId === student.id);
           studentAlerts.push({
             id: `alert-marks-${m.id}`,
@@ -884,8 +886,8 @@ export class StorageService {
             parentContact: student.parentContact,
             severity: 'RED',
             category: 'Low Marks (<60%)',
-            title: `Low Marks in ${m.subjectName} (${m.percentage}%)`,
-            description: `Obtained ${m.obtainedMarks}/${m.totalMarks} (${m.percentage}%) in ${m.subjectName}. Below passing threshold of ${effectiveThresh}%. Immediate academic support recommended.`,
+            title: `Low Marks in ${m.subjectName} (${exactPct}%)`,
+            description: `Obtained ${m.obtainedMarks}/${m.totalMarks} (${exactPct}%) in ${m.subjectName}. Below passing threshold of ${effectiveThresh}%. Immediate academic support recommended.`,
             triggerDate: m.date,
             relatedSubject: m.subjectName,
             status: relatedMeeting ? 'Meeting Scheduled' : 'Active',
@@ -1325,7 +1327,9 @@ export class StorageService {
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- 2. SYSTEM ROLES ENUMS (Idempotent)
-DO $$ BEGIN CREATE TYPE app_role AS ENUM ('admin', 'principal', 'class_teacher', 'subject_teacher', 'general_user'); EXCEPTION WHEN duplicate_object THEN null; END $$;
+DO $$ BEGIN CREATE TYPE app_role AS ENUM ('admin', 'principal', 'class_teacher', 'subject_teacher', 'subject_coordinator', 'it_department', 'general_user'); EXCEPTION WHEN duplicate_object THEN null; END $$;
+ALTER TYPE app_role ADD VALUE IF NOT EXISTS 'subject_coordinator';
+ALTER TYPE app_role ADD VALUE IF NOT EXISTS 'it_department';
 DO $$ BEGIN CREATE TYPE student_status_enum AS ENUM ('Active', 'Inactive', 'Transferred', 'Graduated'); EXCEPTION WHEN duplicate_object THEN null; END $$;
 DO $$ BEGIN CREATE TYPE attendance_status_enum AS ENUM ('Present', 'Absent', 'Late', 'Leave', 'Half Day'); EXCEPTION WHEN duplicate_object THEN null; END $$;
 DO $$ BEGIN CREATE TYPE tristate_enum AS ENUM ('Yes', 'No', 'Not Applicable'); EXCEPTION WHEN duplicate_object THEN null; END $$;

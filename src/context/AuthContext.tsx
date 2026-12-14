@@ -26,6 +26,7 @@ interface AuthContextType {
   canManageUsers: () => boolean;
   canCreateExams: () => boolean;
   canEnterMarksForSubject: (subjectName: string, classId: string, sectionId: string) => boolean;
+  canBulkUploadExamMarks: () => boolean;
   canMonitorSubject: (subjectName: string, classId: string, sectionId: string) => boolean;
   canMarkAttendance: (classId: string, sectionId: string) => boolean;
   canAccessAdminSettings: () => boolean;
@@ -217,10 +218,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isAuthenticated = currentUser !== null;
   const isVisitor = !isAuthenticated;
 
-  // Strict Permission Matrix (Admin, Principal, Class Teacher, Subject Teacher, General User)
+  // Strict Permission Matrix (Admin, Principal, Class Teacher, Subject Teacher, Subject Coordinator, IT Department, General User)
   const canAccessAdminSettings = () => role === 'admin';
   const canManageUsers = () => role === 'admin';
   const canCreateExams = () => role === 'admin' || role === 'principal';
+  const canBulkUploadExamMarks = () => role === 'admin' || role === 'principal' || role === 'it_department';
 
   const matchesClassToken = (token: string, classId: string, sectionId?: string): boolean => {
     const classes = StorageService.getClasses();
@@ -341,7 +343,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return role === 'admin' || role === 'principal' || role === 'class_teacher';
   };
 
-  const isReadOnly = () => isVisitor || role === 'general_user';
+  const isReadOnly = () => isVisitor || role === 'general_user' || role === 'subject_coordinator';
 
   return (
     <AuthContext.Provider
@@ -363,6 +365,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         canManageUsers,
         canCreateExams,
         canEnterMarksForSubject,
+        canBulkUploadExamMarks,
         canMonitorSubject,
         canMarkAttendance,
         canAccessAdminSettings,

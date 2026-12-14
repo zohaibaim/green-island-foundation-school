@@ -32,13 +32,15 @@ import {
   exportExamSectionTemplateWorkbook,
   exportExamAllSectionsWorkbook,
   exportExamGroupWiseWorkbook,
-  parseExamMarksExcelFile,
+  parseMultipleExamMarksFiles,
   ParsedExamWorkbookResult,
   isElectiveClassName,
   isElectivePriorityScope,
   isStudentEnrolledInPaper,
   getStudentEnrolledPapers,
   getStudentExamGroupLabel,
+  calculateExactPercentage,
+  getMarkExactPercentage,
 } from '../../utils/examExcelUtils';
 import { StudentSubjectGroupsPanel } from './StudentSubjectGroupsPanel';
 import {
@@ -198,6 +200,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const [groupModalExamId, setGroupModalExamId] = useState<string | null>(null);
   const [groupModalSectionScope, setGroupModalSectionScope] = useState<string>('ALL');
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [importAllSections, setImportAllSections] = useState<boolean>(true);
   const [importFileName, setImportFileName] = useState<string>('');
   const [importParseError, setImportParseError] = useState<string>('');
   const [importResult, setImportResult] = useState<ParsedExamWorkbookResult | null>(null);
@@ -355,7 +358,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         return;
       }
 
-      const pct = numVal !== null ? Math.round((numVal / totalMax) * 100) : null;
+      const pct = numVal !== null ? calculateExactPercentage(numVal, totalMax) : null;
       const { grade, isLow } = calculateGrade(pct, passingPct);
 
       recordsToSave.push({
@@ -417,7 +420,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
             m.subjectName === paper.subjectName
         );
         if (mark && mark.obtainedMarks !== null) {
-          row[paper.subjectName] = `${mark.obtainedMarks}/${paper.totalMarks} (${mark.percentage}%)`;
+          const markPct = getMarkExactPercentage(mark);
+          row[paper.subjectName] = `${mark.obtainedMarks}/${paper.totalMarks} (${markPct !== null ? `${markPct}%` : '-'})`;
           studentTotalObtained += mark.obtainedMarks;
           studentTotalMax += paper.totalMarks;
         } else {
@@ -429,7 +433,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         studentEnrolledMax > 0
           ? studentEnrolledMax
           : currentExam.totalExamMarks || examSubjectsList.reduce((sum, p) => sum + p.totalMarks, 0);
-      const overallPct = studentTotalMax > 0 ? Math.round((studentTotalObtained / studentTotalMax) * 100) : null;
+      const overallPct = studentTotalMax > 0 ? calculateExactPercentage(studentTotalObtained, studentTotalMax) : null;
       row['Obtained Total'] = studentTotalObtained;
       row['Exam Total Marks'] = examMaxMarks;
       row['Overall %'] = overallPct !== null ? `${overallPct}%` : 'N/A';
@@ -541,30 +545,47 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     handlePersistStudentProfileGroups(saveToProfiles, affectedStudentIds, groupName, assignedSubjects);
   };
 
-  // Parse Uploaded Exam Marks Excel File
+  // Parse Uploaded Exam Marks Excel File(s) (Supports Single Section or Multiple Sections / Files)
   const handleExamExcelFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file || !currentExam) return;
+    if (fileList.length === 0 || !currentExam) return;
 
-    setImportFileName(file.name);
+    setImportFileName(fileList.map((f) => f.name).join(', '));
     setImportParseError('');
     setImportResult(null);
     setIsParsingImport(true);
 
     try {
-      const parsed = await parseExamMarksExcelFile(
-        file,
-        currentExam,
-        selectedClassId,
-        selectedSectionId,
-        targetStudents,
+      const targetSections = importAllSections ? availableSections : [selectedSectionId];
+      const matchingExams = importAllSections
+        ? allExams.filter(
+            (ex) =>
+              ex.classId === selectedClassId &&
+              ex.name.trim().toLowerCase() === currentExam.name.trim().toLowerCase() &&
+              ex.category === currentExam.category
+          )
+        : [currentExam];
+      const finalTargetExams = matchingExams.length > 0 ? matchingExams : [currentExam];
+      const scopedStudents = allStudents.filter(
+        (s) =>
+          s.classId === selectedClassId &&
+          s.status === 'Active' &&
+          (importAllSections || s.sectionId === selectedSectionId)
+      );
+
+      const parsed = await parseMultipleExamMarksFiles(
+        fileList,
+        finalTargetExams,
+        classes,
+        scopedStudents,
+        targetSections,
         canEnterMarksForSubject,
         currentUser
       );
       setImportResult(parsed);
     } catch (err: any) {
-      setImportParseError(err?.message || 'Failed to read uploaded Excel file.');
+      setImportParseError(err?.message || 'Failed to read uploaded Excel file(s).');
     } finally {
       setIsParsingImport(false);
     }
@@ -581,8 +602,9 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     setIsImportModalOpen(false);
     setImportResult(null);
     setImportFileName('');
+    const scopeLabel = importResult.scopeSummary || `${selectedClass?.name} - Section ${selectedSectionId}`;
     setSaveSuccessMsg(
-      `✓ Bulk imported ${importResult.recordsToSave.length} subject mark entries for ${importResult.validStudentsCount} students in ${selectedClass?.name} - Section ${selectedSectionId} (${currentExam.name})!`
+      `✓ Bulk imported ${importResult.recordsToSave.length} subject mark entries for ${importResult.validStudentsCount} students (${scopeLabel} • ${currentExam.name})!`
     );
     setTimeout(() => setSaveSuccessMsg(''), 6000);
   };
@@ -1495,7 +1517,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                     const maxVal = Number(paperTotalMarks) || 100;
                     const pct =
                       enrolledInPaper && numVal !== null && !isNaN(numVal)
-                        ? Math.round((numVal / maxVal) * 100)
+                        ? calculateExactPercentage(numVal, maxVal)
                         : null;
                     const { grade, color, isLow } = calculateGrade(pct, passingPct);
 
@@ -1698,13 +1720,19 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                           if (mark && mark.obtainedMarks !== null) {
                             totalObtained += mark.obtainedMarks;
                             totalMax += paper.totalMarks;
-                            const isLow = mark.percentage !== null && mark.percentage < passingPct;
+                            const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
+                            const isLow = mark.percentage !== null && mark.percentage < highlightThresh;
 
                             return (
-                              <td key={paper.subjectName} className="py-3 px-2 text-center font-mono">
+                              <td
+                                key={paper.subjectName}
+                                className={`py-3 px-2 text-center font-mono ${
+                                  isLow ? 'bg-rose-100/90 ring-1 ring-inset ring-rose-300' : ''
+                                }`}
+                              >
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                                    isLow ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'
+                                    isLow ? 'bg-rose-200 text-rose-950 font-extrabold' : 'bg-slate-100 text-slate-700'
                                   }`}
                                 >
                                   {mark.obtainedMarks}/{paper.totalMarks}
@@ -1724,35 +1752,43 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                           {totalMax > 0 ? `${totalObtained} / ${totalMax}` : '-'}
                         </td>
 
-                        <td className="py-3 px-3 text-center font-mono font-bold">
-                          {totalMax > 0 ? (
-                            <span
-                              className={
-                                Math.round((totalObtained / totalMax) * 100) < passingPct
-                                  ? 'text-rose-600 font-extrabold'
-                                  : 'text-emerald-700'
-                              }
-                            >
-                              {Math.round((totalObtained / totalMax) * 100)}%
-                            </span>
-                          ) : (
-                            '-'
-                          )}
-                        </td>
+                        {(() => {
+                          const stdOverallPct =
+                            totalMax > 0 ? calculateExactPercentage(totalObtained, totalMax) : null;
+                          return (
+                            <>
+                              <td className="py-3 px-3 text-center font-mono font-bold">
+                                {stdOverallPct !== null ? (
+                                  <span
+                                    className={
+                                      stdOverallPct < passingPct
+                                        ? 'text-rose-600 font-extrabold'
+                                        : 'text-emerald-700'
+                                    }
+                                  >
+                                    {stdOverallPct}%
+                                  </span>
+                                ) : (
+                                  '-'
+                                )}
+                              </td>
 
-                        <td className="py-3 px-3 text-center">
-                          {totalMax > 0 ? (
-                            <span
-                              className={`px-2 py-0.5 rounded text-xs ${
-                                calculateGrade(Math.round((totalObtained / totalMax) * 100), passingPct).color
-                              }`}
-                            >
-                              {calculateGrade(Math.round((totalObtained / totalMax) * 100), passingPct).grade}
-                            </span>
-                          ) : (
-                            '-'
-                          )}
-                        </td>
+                              <td className="py-3 px-3 text-center">
+                                {stdOverallPct !== null ? (
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-xs ${
+                                      calculateGrade(stdOverallPct, passingPct).color
+                                    }`}
+                                  >
+                                    {calculateGrade(stdOverallPct, passingPct).grade}
+                                  </span>
+                                ) : (
+                                  '-'
+                                )}
+                              </td>
+                            </>
+                          );
+                        })()}
                       </tr>
                     );
                   })
@@ -1854,9 +1890,13 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                         Term: <strong className="text-slate-900">{currentExam.category}</strong> • Date:{' '}
                         <strong className="font-mono text-slate-900">{currentExam.date}</strong>
                       </div>
-                      <div>
-                        Passing Criteria: <strong className="text-emerald-800">{passingPct}%</strong> • Academic Year:{' '}
-                        <strong>{currentExam.academicYear}</strong>
+                      <div className="flex flex-wrap sm:justify-end items-center gap-2">
+                        <span>
+                          Passing Criteria: <strong className="text-emerald-800">{passingPct}%</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-950 font-bold text-[10px]">
+                          Highlighted = Below {Math.max(passingPct, settings.lowMarksThreshold ?? 60)}%
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -1946,16 +1986,24 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                     );
                                   }
                                   if (m && m.obtainedMarks !== null) {
+                                    const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
+                                    const isBelow = m.isLow || (m.percentage !== null && m.percentage < highlightThresh);
                                     return (
-                                      <td key={paper.subjectName} className="py-2.5 px-2 text-center font-mono">
+                                      <td
+                                        key={paper.subjectName}
+                                        title={isBelow ? `${paper.subjectName}: ${m.percentage}% (Below ${highlightThresh}%)` : undefined}
+                                        className={`py-2.5 px-2 text-center font-mono ${
+                                          isBelow ? 'bg-rose-100/90 ring-1 ring-inset ring-rose-300' : ''
+                                        }`}
+                                      >
                                         <span
                                           className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                                            m.isLow
-                                              ? 'bg-rose-100 text-rose-800'
+                                            isBelow
+                                              ? 'bg-rose-200 text-rose-950 font-extrabold'
                                               : 'bg-slate-100 text-slate-800'
                                           }`}
                                         >
-                                          {m.obtainedMarks}
+                                          {isBelow ? `${m.obtainedMarks}*` : m.obtainedMarks}
                                         </span>
                                       </td>
                                     );
@@ -2049,51 +2097,68 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                               </td>
                             </tr>
                           ) : (
-                            subjectWiseResult.rows.map((r) => (
-                              <tr key={r.student.id} className="hover:bg-slate-50">
-                                <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-700">
-                                  {r.student.rollNo}
-                                </td>
-                                <td className="py-2.5 px-3 font-mono text-slate-600">{r.student.admissionNo}</td>
-                                <td className="py-2.5 px-3 font-bold text-slate-900">{r.student.name}</td>
-                                <td className="py-2.5 px-2.5 text-center font-semibold text-slate-700">
-                                  Sec {r.student.sectionId}
-                                </td>
-                                <td className="py-2.5 px-3 text-slate-600">{r.student.fatherName}</td>
-                                <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
-                                  {r.obtainedMarks !== null ? r.obtainedMarks : '-'}
-                                </td>
-                                <td className="py-2.5 px-3 text-center font-mono text-slate-500">{r.maxMarks}</td>
-                                <td className="py-2.5 px-3 text-center font-mono font-bold">
-                                  {r.percentage !== null ? (
-                                    <span className={r.isLow ? 'text-rose-600' : 'text-emerald-700'}>
-                                      {r.percentage}%
+                            subjectWiseResult.rows.map((r) => {
+                              const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
+                              const isBelow =
+                                r.obtainedMarks !== null &&
+                                (r.isLow || (r.percentage !== null && r.percentage < highlightThresh));
+                              return (
+                                <tr
+                                  key={r.student.id}
+                                  className={isBelow ? 'bg-rose-100/85 text-rose-950' : 'hover:bg-slate-50'}
+                                >
+                                  <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-700">
+                                    {r.student.rollNo}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-slate-600">{r.student.admissionNo}</td>
+                                  <td className="py-2.5 px-3 font-bold text-slate-900">{r.student.name}</td>
+                                  <td className="py-2.5 px-2.5 text-center font-semibold text-slate-700">
+                                    Sec {r.student.sectionId}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-slate-600">{r.student.fatherName}</td>
+                                  <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
+                                    {r.obtainedMarks !== null ? r.obtainedMarks : '-'}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center font-mono text-slate-500">{r.maxMarks}</td>
+                                  <td className="py-2.5 px-3 text-center font-mono font-bold">
+                                    {r.percentage !== null ? (
+                                      <span
+                                        className={
+                                          isBelow
+                                            ? 'px-1.5 py-0.5 rounded bg-rose-200 text-rose-950 font-extrabold'
+                                            : 'text-emerald-700'
+                                        }
+                                      >
+                                        {r.percentage}%
+                                      </span>
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <span className={`px-2 py-0.5 rounded text-[11px] ${calculateGrade(r.percentage, passingPct).color}`}>
+                                      {r.grade}
                                     </span>
-                                  ) : (
-                                    '-'
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-3 text-center">
-                                  <span className={`px-2 py-0.5 rounded text-[11px] ${calculateGrade(r.percentage, passingPct).color}`}>
-                                    {r.grade}
-                                  </span>
-                                </td>
-                                <td className="py-2.5 px-3 text-center">
-                                  <span
-                                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                                      r.result === 'PASS'
-                                        ? 'bg-emerald-100 text-emerald-800'
-                                        : r.result === 'FAIL'
-                                        ? 'bg-rose-100 text-rose-800'
-                                        : 'bg-slate-100 text-slate-500'
-                                    }`}
-                                  >
-                                    {r.result}
-                                  </span>
-                                </td>
-                                <td className="py-2.5 px-3 text-slate-600 text-[11px]">{r.remarks || '-'}</td>
-                              </tr>
-                            ))
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                                        r.result === 'PASS'
+                                          ? isBelow
+                                            ? 'bg-amber-200 text-amber-950'
+                                            : 'bg-emerald-100 text-emerald-800'
+                                          : r.result === 'FAIL'
+                                          ? 'bg-rose-700 text-white'
+                                          : 'bg-slate-100 text-slate-500'
+                                      }`}
+                                    >
+                                      {r.result}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-slate-600 text-[11px]">{r.remarks || '-'}</td>
+                                </tr>
+                              );
+                            })
                           )}
                         </tbody>
                       </table>
@@ -2815,19 +2880,60 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                 </div>
               </div>
 
-              <div className="p-5 rounded-xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 text-center space-y-2">
+              <div className="p-5 rounded-xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 text-center space-y-3">
                 <div className="font-bold text-slate-800 text-sm">
-                  Step 2: Upload Filled Exam Marks Excel File (.xlsx)
+                  Step 2: Upload Filled Exam Marks Excel File(s) (.xlsx)
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportAllSections(true);
+                      setImportResult(null);
+                      setImportParseError('');
+                    }}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                      importAllSections
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    All Sections ({availableSections.join(', ')})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportAllSections(false);
+                      setImportResult(null);
+                      setImportParseError('');
+                    }}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                      !importAllSections
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    Only Section {selectedSectionId}
+                  </button>
                 </div>
                 <p className="text-[11px] text-slate-500 max-w-lg mx-auto">
-                  All filled subject marks for {selectedClass?.name} - Section {selectedSectionId} will be validated and imported together in one click.
+                  {importAllSections
+                    ? `Select one All-Sections workbook OR multiple section Excel files (.xlsx) together for ${selectedClass?.name}.`
+                    : `All filled subject marks for ${selectedClass?.name} - Section ${selectedSectionId} will be validated and imported together.`}
                 </p>
                 <div className="pt-1">
                   <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl cursor-pointer shadow-xs transition-colors">
                     <Upload className="w-4 h-4" />
-                    <span>{isParsingImport ? 'Reading Excel File...' : importFileName ? `Replace File (${importFileName})` : 'Select Filled Excel File (.xlsx)'}</span>
+                    <span>
+                      {isParsingImport
+                        ? 'Reading Excel File(s)...'
+                        : importFileName
+                        ? `Replace File(s) (${importFileName})`
+                        : 'Select Filled Excel File(s) (.xlsx)'}
+                    </span>
                     <input
                       type="file"
+                      multiple
                       accept=".xlsx,.xls,.csv"
                       disabled={isParsingImport}
                       onChange={handleExamExcelFileUpload}
@@ -2849,7 +2955,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="flex flex-wrap items-center gap-3">
                       <span className="font-bold text-slate-800">
-                        Sheet: <span className="text-indigo-700">{importResult.sheetUsed}</span>
+                        Sheet(s): <span className="text-indigo-700">{importResult.sheetUsed}</span>
                       </span>
                       <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
                         {importResult.validStudentsCount} Students Ready
@@ -2874,6 +2980,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                     <table className="w-full text-left text-[11px]">
                       <thead className="bg-slate-100 text-slate-600 uppercase font-bold sticky top-0">
                         <tr>
+                          <th className="py-2 px-2.5">Sec</th>
                           <th className="py-2 px-2.5">Roll #</th>
                           <th className="py-2 px-2.5">Student Name</th>
                           {importResult.matchedSubjectNames.map((subj) => (
@@ -2888,11 +2995,14 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {importResult.rows.map((row) => (
+                        {importResult.rows.map((row, idx) => (
                           <tr
-                            key={row.rowNumber}
+                            key={`${row.sourceFileName || ''}-${row.sheetName || ''}-${row.rowNumber}-${idx}`}
                             className={row.errors.length > 0 ? 'bg-rose-50/70' : 'hover:bg-slate-50'}
                           >
+                            <td className="py-2 px-2.5 font-semibold text-indigo-700 whitespace-nowrap">
+                              {row.matchedStudent?.sectionId || row.excelSection || '-'}
+                            </td>
                             <td className="py-2 px-2.5 font-mono font-bold text-slate-700">
                               {row.matchedStudent?.rollNo || row.excelRollNo}
                             </td>
@@ -3039,12 +3149,24 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   {getStudentEnrolledPapers(currentExam, previewStudentCard.student).map((p) => {
                     const m = previewStudentCard.subjectMarks[p.subjectName];
                     const has = m && m.obtainedMarks !== null;
+                    const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
+                    const isBelow = has && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
                     return (
-                      <tr key={p.subjectName}>
-                        <td className="py-2 px-3 font-bold text-slate-800">{p.subjectName}</td>
+                      <tr
+                        key={p.subjectName}
+                        className={isBelow ? 'bg-rose-100/90 text-rose-950 font-semibold' : ''}
+                      >
+                        <td className="py-2 px-3 font-bold">
+                          {p.subjectName}
+                          {isBelow && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-200 text-rose-900 text-[9px] font-extrabold">
+                              &lt;{highlightThresh}%
+                            </span>
+                          )}
+                        </td>
                         <td className="py-2 px-2 text-center font-mono text-slate-600">{p.totalMarks}</td>
                         <td className="py-2 px-2 text-center font-mono text-slate-600">{p.passMarks}</td>
-                        <td className="py-2 px-2 text-center font-mono font-bold text-slate-900">
+                        <td className="py-2 px-2 text-center font-mono font-bold">
                           {has ? m.obtainedMarks : '-'}
                         </td>
                         <td className="py-2 px-2 text-center font-mono font-bold">
@@ -3057,11 +3179,13 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                               !has
                                 ? 'bg-slate-100 text-slate-500'
                                 : m.isLow
-                                ? 'bg-rose-100 text-rose-800'
+                                ? 'bg-rose-700 text-white'
+                                : isBelow
+                                ? 'bg-amber-200 text-amber-950'
                                 : 'bg-emerald-100 text-emerald-800'
                             }`}
                           >
-                            {!has ? 'PENDING' : m.isLow ? 'FAIL' : 'PASS'}
+                            {!has ? 'PENDING' : m.isLow ? 'FAIL' : isBelow ? `BELOW ${highlightThresh}%` : 'PASS'}
                           </span>
                         </td>
                       </tr>

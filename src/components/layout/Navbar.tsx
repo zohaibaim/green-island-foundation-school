@@ -61,13 +61,28 @@ export const Navbar: React.FC<NavbarProps> = ({
     setIsSearching(true);
   };
 
+  const canOpenAlerts =
+    currentUser?.role === 'admin' ||
+    currentUser?.role === 'principal' ||
+    currentUser?.role === 'class_teacher';
+  const canOpenPortfolio = canOpenAlerts;
+
+  const formatRoleLabel = (r: string) => {
+    if (r === 'subject_coordinator') return 'Coordinator of Subjects';
+    if (r === 'it_department') return 'IT Department';
+    return r.replace('_', ' ');
+  };
+
   const roleBadgeColor = currentUser ? {
     admin: 'bg-purple-100 text-purple-800 border-purple-200',
     principal: 'bg-indigo-100 text-indigo-800 border-indigo-200',
     class_teacher: 'bg-emerald-100 text-emerald-800 border-emerald-200',
     subject_teacher: 'bg-blue-100 text-blue-800 border-blue-200',
+    subject_coordinator: 'bg-teal-100 text-teal-800 border-teal-200',
+    it_department: 'bg-cyan-100 text-cyan-800 border-cyan-200',
     general_user: 'bg-slate-100 text-slate-800 border-slate-200',
   }[currentUser.role] : 'bg-slate-100 text-slate-800 border-slate-200';
+  void roleBadgeColor;
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-emerald-900/10 shadow-xs no-print">
@@ -125,6 +140,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Center: Quick Student Search (Desktop) */}
+        {canOpenPortfolio && (
         <div className="relative flex-1 max-w-md hidden md:block">
           <div className="relative">
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
@@ -187,30 +203,35 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Right Action Icons & Role Switcher */}
         <div className="flex items-center space-x-1.5 sm:space-x-3">
           {/* Mobile Search Toggle Button */}
-          <button
-            onClick={() => setShowMobileSearch(!showMobileSearch)}
-            title="Search Students"
-            className="md:hidden p-2 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
-          >
-            <Search className="w-4 h-4" />
-          </button>
+          {canOpenPortfolio && (
+            <button
+              onClick={() => setShowMobileSearch(!showMobileSearch)}
+              title="Search Students"
+              className="md:hidden p-2 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+            >
+              <Search className="w-4 h-4" />
+            </button>
+          )}
           {/* Active Alerts Bell */}
-          <button
-            onClick={() => onNavigateToTab('alerts')}
-            title="View Active Student Alerts"
-            className="relative p-2 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors border border-transparent hover:border-emerald-200"
-          >
-            <Bell className="w-5 h-5" />
-            {activeAlertsCount > 0 && (
-              <span className="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[10px] font-bold text-white animate-pulse">
-                {activeAlertsCount}
-              </span>
-            )}
-          </button>
+          {canOpenAlerts && (
+            <button
+              onClick={() => onNavigateToTab('alerts')}
+              title="View Active Student Alerts"
+              className="relative p-2 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors border border-transparent hover:border-emerald-200"
+            >
+              <Bell className="w-5 h-5" />
+              {activeAlertsCount > 0 && (
+                <span className="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[10px] font-bold text-white animate-pulse">
+                  {activeAlertsCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {/* Quick Refresh */}
           <button
@@ -244,7 +265,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>{currentUser.name}</span>
                   </div>
                   <div className="text-[10px] font-medium text-emerald-700 capitalize">
-                    {currentUser.role.replace('_', ' ')}
+                    {formatRoleLabel(currentUser.role)}
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -262,7 +283,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </p>
                     <div className="mt-1 flex items-center gap-1.5">
                       <span className="text-[9px] uppercase px-1.5 py-0.5 rounded font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {currentUser.role.replace('_', ' ')}
+                        {formatRoleLabel(currentUser.role)}
                       </span>
                       <span className="text-[10px] text-slate-400 truncate">
                         {currentUser.designation}
@@ -290,7 +311,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                           >
                             <span className="truncate">{user.name}</span>
                             <span className="text-[9px] uppercase font-bold text-slate-500">
-                              {user.role.replace('_', ' ')}
+                              {formatRoleLabel(user.role)}
                             </span>
                           </button>
                         ))}

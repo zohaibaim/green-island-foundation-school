@@ -1,4 +1,11 @@
-export type UserRole = 'admin' | 'principal' | 'class_teacher' | 'subject_teacher' | 'general_user';
+export type UserRole =
+  | 'admin'
+  | 'principal'
+  | 'class_teacher'
+  | 'subject_teacher'
+  | 'subject_coordinator'
+  | 'it_department'
+  | 'general_user';
 
 export interface User {
   id: string;

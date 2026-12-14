@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { StorageService } from '../../db/storage';
+import { useAuth } from '../../context/AuthContext';
 import { useCloudSync } from '../../hooks/useCloudSync';
 import {
   FileText,
@@ -57,10 +58,15 @@ const REPORT_CATEGORIES = [
   'Daily Monitoring',
 ];
 
+const COORDINATOR_ALLOWED_REPORT_IDS = [2, 3, 4, 5, 6, 7, 8, 9, 18, 19];
+
 export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> = ({
   onSelectStudent,
 }) => {
   void onSelectStudent;
+  const { currentRole } = useAuth();
+  const isSubjectCoordinator = currentRole === 'subject_coordinator';
+
   const [, setSyncTick] = useState(0);
   useCloudSync(() => setSyncTick((t) => t + 1));
 
@@ -73,7 +79,21 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
 
   const reportSheetRef = useRef<HTMLDivElement>(null);
 
-  const [selectedReportId, setSelectedReportId] = useState<number>(1);
+  const visibleReports = useMemo(() => {
+    if (isSubjectCoordinator) {
+      return REPORT_TYPES.filter((r) => COORDINATOR_ALLOWED_REPORT_IDS.includes(r.id));
+    }
+    return REPORT_TYPES;
+  }, [isSubjectCoordinator]);
+
+  const visibleCategories = useMemo(
+    () => REPORT_CATEGORIES.filter((cat) => visibleReports.some((r) => r.category === cat)),
+    [visibleReports]
+  );
+
+  const [selectedReportId, setSelectedReportId] = useState<number>(() =>
+    currentRole === 'subject_coordinator' ? 2 : 1
+  );
   const [selectedClassId, setSelectedClassId] = useState<string>('ALL');
   const [selectedSectionId, setSelectedSectionId] = useState<string>('ALL');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
@@ -85,11 +105,15 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   const [monthFilter, setMonthFilter] = useState<string>(() => new Date().toISOString().slice(0, 7));
   const [generatedNotice, setGeneratedNotice] = useState<string>('');
 
-  const selectedReport = REPORT_TYPES.find((r) => r.id === selectedReportId) || REPORT_TYPES[0];
-  const isExamResultReport = [2, 3, 4, 5, 6, 7, 8, 18, 19].includes(selectedReportId);
-  const needsDateFilter = [10, 21, 22, 23].includes(selectedReportId);
-  const needsMonthFilter = selectedReportId === 11;
-  const supportsSubjectFilter = isExamResultReport || [9, 16, 23].includes(selectedReportId);
+  const effectiveReportId = visibleReports.some((r) => r.id === selectedReportId)
+    ? selectedReportId
+    : visibleReports[0]?.id ?? 2;
+
+  const selectedReport = visibleReports.find((r) => r.id === effectiveReportId) || visibleReports[0];
+  const isExamResultReport = [2, 3, 4, 5, 6, 7, 8, 18, 19].includes(effectiveReportId);
+  const needsDateFilter = [10, 21, 22, 23].includes(effectiveReportId);
+  const needsMonthFilter = effectiveReportId === 11;
+  const supportsSubjectFilter = isExamResultReport || [9, 16, 23].includes(effectiveReportId);
 
   const directLookupStudent = useMemo(() => {
     if (selectedStudentId) return students.find((s) => s.id === selectedStudentId) || null;
@@ -175,14 +199,14 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
 
   // Match exam category smartly when user picks report 2..7 if user hasn't manually overridden or current exam doesn't fit
   const categoryMatchedExam = useMemo(() => {
-    if (selectedReportId === 2) return classExams.find((ex) => /monthly/i.test(ex.category));
-    if (selectedReportId === 3) return classExams.find((ex) => /weekly|quiz/i.test(ex.category));
-    if (selectedReportId === 4) return classExams.find((ex) => /first term/i.test(ex.category));
-    if (selectedReportId === 5) return classExams.find((ex) => /mid-term/i.test(ex.category));
-    if (selectedReportId === 6) return classExams.find((ex) => /final/i.test(ex.category));
-    if (selectedReportId === 7) return classExams.find((ex) => /annual/i.test(ex.category));
+    if (effectiveReportId === 2) return classExams.find((ex) => /monthly/i.test(ex.category));
+    if (effectiveReportId === 3) return classExams.find((ex) => /weekly|quiz/i.test(ex.category));
+    if (effectiveReportId === 4) return classExams.find((ex) => /first term/i.test(ex.category));
+    if (effectiveReportId === 5) return classExams.find((ex) => /mid-term/i.test(ex.category));
+    if (effectiveReportId === 6) return classExams.find((ex) => /final/i.test(ex.category));
+    if (effectiveReportId === 7) return classExams.find((ex) => /annual/i.test(ex.category));
     return undefined;
-  }, [selectedReportId, classExams]);
+  }, [effectiveReportId, classExams]);
 
   const activeExam =
     classExams.find((ex) => ex.id === selectedExamId) || categoryMatchedExam || classExams[0] || null;
@@ -195,7 +219,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   }));
 
   const effectiveSubject =
-    selectedReportId === 8 || selectedReportId === 19
+    effectiveReportId === 8 || effectiveReportId === 19
       ? selectedSubjectFilter !== 'ALL' && examPapers.some((p) => p.subjectName === selectedSubjectFilter)
         ? selectedSubjectFilter
         : examPapers[0]?.subjectName || 'ALL'
@@ -232,7 +256,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   const genericReportData = useMemo(() => {
     if (isExamResultReport) return null;
     return buildNonExamReportData({
-      reportId: selectedReportId,
+      reportId: effectiveReportId,
       classId: selectedClassId,
       sectionId: selectedSectionId,
       studentId: matchedStudent?.id || '',
@@ -242,7 +266,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     });
   }, [
     isExamResultReport,
-    selectedReportId,
+    effectiveReportId,
     selectedClassId,
     selectedSectionId,
     matchedStudent?.id,
@@ -339,7 +363,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     doc.setTextColor(100, 116, 139);
     doc.text(`Scope: ${scopeText} | Academic Year: ${settings.academicYear} | Issued: ${new Date().toLocaleDateString()}`, 14, 43);
 
-    const hasIndividualHeader = selectedReportId === 1 && Boolean(matchedStudent);
+    const hasIndividualHeader = effectiveReportId === 1 && Boolean(matchedStudent);
 
     if (hasIndividualHeader && matchedStudent) {
       if (matchedStudent.photoUrl && matchedStudent.photoUrl.startsWith('data:image/')) {
@@ -447,7 +471,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     }
 
     // For Overall / Class-Wise / Section-Wise Student Profiles Report (#1 without single student), export complete profile columns
-    if (selectedReportId === 1 && !matchedStudent) {
+    if (effectiveReportId === 1 && !matchedStudent) {
       const allAttendance = StorageService.getAttendance();
       const sortedProfiles = [...scopedStudents].sort(
         (a, b) =>
@@ -530,10 +554,14 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
             </span>
             <div>
               <h2 className="text-lg font-bold text-slate-900">
-                Official School Reports & Result Printing Center
+                {isSubjectCoordinator
+                  ? 'Class-Wise & Subject-Wise Academic Reports (Read-Only)'
+                  : 'Official School Reports & Result Printing Center'}
               </h2>
               <p className="text-xs text-slate-500">
-                Choose any of the 23 Reports below, set Class/Section/Date filters, click <strong>Generate Report</strong>, then Print or Export PDF/Excel
+                {isSubjectCoordinator
+                  ? `View-only access to Class-Wise & Subject-Wise Result Reports (${visibleReports.length} Reports) — click Generate Report, Print, or Export PDF/Excel`
+                  : `Choose any of the ${visibleReports.length} Reports below, set Class/Section/Date filters, click Generate Report, then Print or Export PDF/Excel`}
               </p>
             </div>
           </div>
@@ -578,23 +606,25 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
         <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="sm:col-span-2 lg:col-span-1">
             <label className="block text-slate-600 mb-1 font-bold">
-              1. Select Report Type (23 Types)
+              1. Select Report Type ({visibleReports.length} Types)
             </label>
             <select
-              value={selectedReportId}
+              value={effectiveReportId}
               onChange={(e) => {
                 setSelectedReportId(Number(e.target.value));
                 setGeneratedNotice('');
               }}
               className="w-full p-2.5 rounded-xl border-2 border-indigo-200 bg-indigo-50/40 font-bold text-slate-900 focus:border-indigo-500 outline-none"
             >
-              {REPORT_CATEGORIES.map((cat) => (
+              {visibleCategories.map((cat) => (
                 <optgroup key={cat} label={cat}>
-                  {REPORT_TYPES.filter((r) => r.category === cat).map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.id}. {r.name}
-                    </option>
-                  ))}
+                  {visibleReports
+                    .filter((r) => r.category === cat)
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.id}. {r.name}
+                      </option>
+                    ))}
                 </optgroup>
               ))}
             </select>
@@ -679,7 +709,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                 onChange={(e) => setSelectedSubjectFilter(e.target.value)}
                 className="w-full p-2.5 rounded-xl border border-slate-300 bg-slate-50 font-semibold text-emerald-800"
               >
-                {selectedReportId !== 8 && selectedReportId !== 19 && (
+                {effectiveReportId !== 8 && effectiveReportId !== 19 && (
                   <option value="ALL">All Subjects (Consolidated)</option>
                 )}
                 {(isExamResultReport
@@ -935,130 +965,215 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
             </div>
           ) : effectiveSubject !== 'ALL' && subjectPreview ? (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                  Appeared: <strong>{subjectPreview.stats.appearedCount}/{subjectPreview.stats.totalStudents}</strong>
-                </div>
-                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900">
-                  Passed: <strong>{subjectPreview.stats.passedCount}</strong>
-                </div>
-                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
-                  Failed: <strong>{subjectPreview.stats.failedCount}</strong>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                  Average: <strong>{subjectPreview.stats.averagePct ?? 0}%</strong>
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-emerald-900 text-white uppercase font-bold text-[10px]">
-                    <tr>
-                      <th className="py-2 px-2.5 text-center">Roll #</th>
-                      <th className="py-2 px-2.5">Student Name</th>
-                      <th className="py-2 px-2 text-center">Sec</th>
-                      <th className="py-2 px-2.5 text-center">Obtained</th>
-                      <th className="py-2 px-2.5 text-center">Max</th>
-                      <th className="py-2 px-2.5 text-center">%</th>
-                      <th className="py-2 px-2.5 text-center">Grade</th>
-                      <th className="py-2 px-2.5 text-center">Result</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {subjectPreview.rows.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-6 text-center text-slate-400">
-                          No active students found in {scopeLabel}.
-                        </td>
-                      </tr>
-                    ) : (
-                      subjectPreview.rows.map((r) => (
-                        <tr key={r.student.id}>
-                          <td className="py-2 px-2.5 text-center font-mono font-bold">{r.student.rollNo}</td>
-                          <td className="py-2 px-2.5 font-bold text-slate-900">{r.student.name}</td>
-                          <td className="py-2 px-2 text-center">{r.student.sectionId}</td>
-                          <td className="py-2 px-2.5 text-center font-mono font-bold">{r.obtainedMarks ?? '-'}</td>
-                          <td className="py-2 px-2.5 text-center font-mono">{r.maxMarks}</td>
-                          <td className="py-2 px-2.5 text-center font-mono font-bold">{r.percentage !== null ? `${r.percentage}%` : '-'}</td>
-                          <td className="py-2 px-2.5 text-center font-bold">{r.grade}</td>
-                          <td className="py-2 px-2.5 text-center font-bold">{r.result}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+              {(() => {
+                const highlightThresh = Math.max(activeExam.passingPercentage ?? 60, settings.lowMarksThreshold || 60);
+                return (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                        Appeared: <strong>{subjectPreview.stats.appearedCount}/{subjectPreview.stats.totalStudents}</strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900">
+                        Passed: <strong>{subjectPreview.stats.passedCount}</strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
+                        Failed: <strong>{subjectPreview.stats.failedCount}</strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-rose-100/80 border border-rose-300 text-rose-950 font-semibold flex items-center gap-1.5">
+                        <span className="w-3 h-3 rounded-xs bg-rose-200 border border-rose-400 inline-block shrink-0" />
+                        <span>Highlighted = Below {highlightThresh}%</span>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-emerald-900 text-white uppercase font-bold text-[10px]">
+                          <tr>
+                            <th className="py-2 px-2.5 text-center">Roll #</th>
+                            <th className="py-2 px-2.5">Student Name</th>
+                            <th className="py-2 px-2 text-center">Sec</th>
+                            <th className="py-2 px-2.5 text-center">Obtained</th>
+                            <th className="py-2 px-2.5 text-center">Max</th>
+                            <th className="py-2 px-2.5 text-center">%</th>
+                            <th className="py-2 px-2.5 text-center">Grade</th>
+                            <th className="py-2 px-2.5 text-center">Result</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {subjectPreview.rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} className="py-6 text-center text-slate-400">
+                                No active students found in {scopeLabel}.
+                              </td>
+                            </tr>
+                          ) : (
+                            subjectPreview.rows.map((r) => {
+                              const isBelow =
+                                r.obtainedMarks !== null &&
+                                (r.isLow || (r.percentage !== null && r.percentage < highlightThresh));
+                              return (
+                                <tr
+                                  key={r.student.id}
+                                  className={isBelow ? 'bg-rose-100/85 text-rose-950' : ''}
+                                >
+                                  <td className="py-2 px-2.5 text-center font-mono font-bold">{r.student.rollNo}</td>
+                                  <td className="py-2 px-2.5 font-bold">{r.student.name}</td>
+                                  <td className="py-2 px-2 text-center">{r.student.sectionId}</td>
+                                  <td className="py-2 px-2.5 text-center font-mono font-bold">
+                                    {r.obtainedMarks ?? '-'}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-center font-mono">{r.maxMarks}</td>
+                                  <td className="py-2 px-2.5 text-center font-mono font-bold">
+                                    {r.percentage !== null ? (
+                                      <span className={isBelow ? 'px-1.5 py-0.5 rounded bg-rose-200 text-rose-950 font-extrabold' : ''}>
+                                        {r.percentage}%
+                                      </span>
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-center font-bold">{r.grade}</td>
+                                  <td className="py-2 px-2.5 text-center font-bold">
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] ${
+                                        r.result === 'FAIL'
+                                          ? 'bg-rose-700 text-white'
+                                          : isBelow
+                                          ? 'bg-amber-200 text-amber-950'
+                                          : r.result === 'PASS'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {r.result}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           ) : consolidatedPreview ? (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                  Appeared: <strong>{consolidatedPreview.stats.appearedCount}/{consolidatedPreview.stats.totalStudents}</strong>
-                </div>
-                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900">
-                  Passed: <strong>{consolidatedPreview.stats.passedCount}</strong>
-                </div>
-                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
-                  Failed: <strong>{consolidatedPreview.stats.failedCount}</strong>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                  Pass Rate: <strong>{consolidatedPreview.stats.passRatePct ?? 0}%</strong>
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-emerald-900 text-white uppercase font-bold text-[10px]">
-                    <tr>
-                      <th className="py-2 px-2 text-center">Rank</th>
-                      <th className="py-2 px-2 text-center">Roll #</th>
-                      <th className="py-2 px-2.5">Student Name</th>
-                      <th className="py-2 px-2 text-center">Sec</th>
-                      {examPapers.map((p) => (
-                        <th key={p.subjectName} className="py-2 px-1.5 text-center">
-                          {p.subjectName.split(' ')[0]} (/{p.totalMarks})
-                        </th>
-                      ))}
-                      <th className="py-2 px-2 text-center">Total</th>
-                      <th className="py-2 px-2 text-center">%</th>
-                      <th className="py-2 px-2 text-center">Grade</th>
-                      <th className="py-2 px-2 text-center">Result</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {consolidatedPreview.rows.length === 0 ? (
-                      <tr>
-                        <td colSpan={examPapers.length + 8} className="py-6 text-center text-slate-400">
-                          No active students found in {scopeLabel}.
-                        </td>
-                      </tr>
-                    ) : (
-                      consolidatedPreview.rows.map((r) => (
-                        <tr key={r.student.id}>
-                          <td className="py-2 px-2 text-center font-mono font-bold">{r.rank ? `#${r.rank}` : '-'}</td>
-                          <td className="py-2 px-2 text-center font-mono font-bold">{r.student.rollNo}</td>
-                          <td className="py-2 px-2.5 font-bold text-slate-900">{r.student.name}</td>
-                          <td className="py-2 px-2 text-center">{r.student.sectionId}</td>
-                          {examPapers.map((p) => {
-                            const m = r.subjectMarks[p.subjectName];
-                            return (
-                              <td key={p.subjectName} className="py-2 px-1.5 text-center font-mono">
-                                {m && m.obtainedMarks !== null ? m.obtainedMarks : '-'}
+              {(() => {
+                const highlightThresh = Math.max(activeExam.passingPercentage ?? 60, settings.lowMarksThreshold || 60);
+                return (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                        Appeared: <strong>{consolidatedPreview.stats.appearedCount}/{consolidatedPreview.stats.totalStudents}</strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900">
+                        Passed: <strong>{consolidatedPreview.stats.passedCount}</strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
+                        Failed: <strong>{consolidatedPreview.stats.failedCount}</strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-rose-100/80 border border-rose-300 text-rose-950 font-semibold flex items-center gap-1.5">
+                        <span className="w-3 h-3 rounded-xs bg-rose-200 border border-rose-400 inline-block shrink-0" />
+                        <span>Highlighted = Below {highlightThresh}%</span>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-emerald-900 text-white uppercase font-bold text-[10px]">
+                          <tr>
+                            <th className="py-2 px-2 text-center">Rank</th>
+                            <th className="py-2 px-2 text-center">Roll #</th>
+                            <th className="py-2 px-2.5">Student Name</th>
+                            <th className="py-2 px-2 text-center">Sec</th>
+                            {examPapers.map((p) => (
+                              <th key={p.subjectName} className="py-2 px-1.5 text-center">
+                                {p.subjectName.split(' ')[0]} (/{p.totalMarks})
+                              </th>
+                            ))}
+                            <th className="py-2 px-2 text-center">Total</th>
+                            <th className="py-2 px-2 text-center">%</th>
+                            <th className="py-2 px-2 text-center">Grade</th>
+                            <th className="py-2 px-2 text-center">Result</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {consolidatedPreview.rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={examPapers.length + 8} className="py-6 text-center text-slate-400">
+                                No active students found in {scopeLabel}.
                               </td>
-                            );
-                          })}
-                          <td className="py-2 px-2 text-center font-mono font-bold">
-                            {r.hasAnyMark ? `${r.totalObtained}/${r.totalMaxEntered}` : '-'}
-                          </td>
-                          <td className="py-2 px-2 text-center font-mono font-bold">
-                            {r.percentage !== null ? `${r.percentage}%` : '-'}
-                          </td>
-                          <td className="py-2 px-2 text-center font-bold">{r.grade}</td>
-                          <td className="py-2 px-2 text-center font-bold">{r.result}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                            </tr>
+                          ) : (
+                            consolidatedPreview.rows.map((r) => {
+                              const overallBelow = r.percentage !== null && r.percentage < highlightThresh;
+                              return (
+                                <tr key={r.student.id}>
+                                  <td className="py-2 px-2 text-center font-mono font-bold">{r.rank ? `#${r.rank}` : '-'}</td>
+                                  <td className="py-2 px-2 text-center font-mono font-bold">{r.student.rollNo}</td>
+                                  <td className="py-2 px-2.5 font-bold text-slate-900">{r.student.name}</td>
+                                  <td className="py-2 px-2 text-center">{r.student.sectionId}</td>
+                                  {examPapers.map((p) => {
+                                    const m = r.subjectMarks[p.subjectName];
+                                    if (m?.notEnrolled) {
+                                      return (
+                                        <td key={p.subjectName} className="py-2 px-1.5 text-center bg-slate-100 text-slate-400 text-[10px]">
+                                          N/A
+                                        </td>
+                                      );
+                                    }
+                                    const hasMark = m && m.obtainedMarks !== null;
+                                    const isBelow =
+                                      hasMark && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
+                                    return (
+                                      <td
+                                        key={p.subjectName}
+                                        title={isBelow ? `${p.subjectName}: ${m.percentage}% (Below ${highlightThresh}%)` : undefined}
+                                        className={`py-2 px-1.5 text-center font-mono ${
+                                          isBelow
+                                            ? 'bg-rose-100 text-rose-950 font-extrabold ring-1 ring-inset ring-rose-300'
+                                            : ''
+                                        }`}
+                                      >
+                                        {hasMark ? (isBelow ? `${m.obtainedMarks}*` : m.obtainedMarks) : '-'}
+                                      </td>
+                                    );
+                                  })}
+                                  <td className="py-2 px-2 text-center font-mono font-bold">
+                                    {r.hasAnyMark ? `${r.totalObtained}/${r.totalMaxEntered}` : '-'}
+                                  </td>
+                                  <td
+                                    className={`py-2 px-2 text-center font-mono font-bold ${
+                                      overallBelow ? 'bg-rose-100 text-rose-950 font-extrabold' : ''
+                                    }`}
+                                  >
+                                    {r.percentage !== null ? `${r.percentage}%` : '-'}
+                                  </td>
+                                  <td className="py-2 px-2 text-center font-bold">{r.grade}</td>
+                                  <td className="py-2 px-2 text-center font-bold">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                        r.result === 'FAIL'
+                                          ? 'bg-rose-700 text-white'
+                                          : r.result === 'PASS'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {r.result}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           ) : null
         ) : genericReportData ? (

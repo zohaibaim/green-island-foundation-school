@@ -115,7 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'excel_import',
-      label: 'Bulk Excel Registration',
+      label: currentRole === 'it_department' ? 'Bulk Excel Exam Marks' : 'Bulk Excel Registration',
       icon: FileSpreadsheet,
       badge: 'Excel',
       badgeColor: 'bg-emerald-100 text-emerald-800',
@@ -123,9 +123,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'reports',
-      label: 'Reports & PDF Center',
+      label: currentRole === 'subject_coordinator' ? 'Class & Subject Reports' : 'Reports & PDF Center',
       icon: FileText,
-      badge: '23 Types',
+      badge: currentRole === 'subject_coordinator' ? 'Class & Subj' : '23 Types',
       badgeColor: 'bg-indigo-100 text-indigo-800',
       section: 'Tools & Reports',
     },
@@ -147,7 +147,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
   ];
 
-  // Filter navItems strictly based on current role (Admin, Principal, Class Teacher, Subject Teacher)
+  // Filter navItems strictly based on current role
   const allowedNavItems = navItems.filter((item) => {
     if (currentRole === 'admin') {
       return true; // Admin has full access to all features
@@ -165,6 +165,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       // Subject Teacher: Strictly authorized for assigned Exam Marks, Books & Homework Tracker, and Discipline Complaints
       const allowed = ['dashboard', 'academics', 'monitoring', 'complaints'];
       return allowed.includes(item.id);
+    }
+    if (currentRole === 'subject_coordinator') {
+      // Coordinator of Subjects: Read-only Dashboard + Class-wise & Subject-wise Reports
+      return ['dashboard', 'reports'].includes(item.id);
+    }
+    if (currentRole === 'it_department') {
+      // IT Department: Dashboard + Reports + Bulk Excel Exam Marks Upload only
+      return ['dashboard', 'reports', 'excel_import'].includes(item.id);
     }
     // Visitor / General
     return item.id === 'dashboard';

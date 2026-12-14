@@ -2,9 +2,11 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Examination, SystemSettings, Student, StudentMarkRecord } from '../types';
 import {
+  calculateExactPercentage,
   calculateExamGradeInfo,
   getStudentEnrolledPapers,
   isStudentEnrolledInPaper,
+  truncateTo2Decimals,
 } from './examExcelUtils';
 
 export interface ConsolidatedStudentResult {
@@ -108,7 +110,7 @@ export function computeConsolidatedClassResult(
       );
       if (mark && mark.obtainedMarks !== null && !isNaN(Number(mark.obtainedMarks))) {
         const obt = Number(mark.obtainedMarks);
-        const pct = Math.round((obt / paper.totalMarks) * 100);
+        const pct = calculateExactPercentage(obt, paper.totalMarks);
         const info = calculateExamGradeInfo(pct, passingPct);
         subjectMarks[paper.subjectName] = {
           obtainedMarks: obt,
@@ -134,7 +136,7 @@ export function computeConsolidatedClassResult(
     });
 
     const percentage =
-      hasAnyMark && totalMaxEntered > 0 ? Math.round((totalObtained / totalMaxEntered) * 100) : null;
+      hasAnyMark && totalMaxEntered > 0 ? calculateExactPercentage(totalObtained, totalMaxEntered) : null;
     const info = calculateExamGradeInfo(percentage, passingPct);
 
     return {
@@ -179,7 +181,7 @@ export function computeConsolidatedClassResult(
 
   const avgPct =
     appeared.length > 0
-      ? Math.round(appeared.reduce((sum, r) => sum + (r.percentage ?? 0), 0) / appeared.length)
+      ? truncateTo2Decimals(appeared.reduce((sum, r) => sum + (r.percentage ?? 0), 0) / appeared.length)
       : null;
 
   const topRow = rankedAppeared[0];
@@ -195,7 +197,7 @@ export function computeConsolidatedClassResult(
       passedCount: passed.length,
       failedCount: failed.length,
       pendingCount: pending.length,
-      passRatePct: appeared.length > 0 ? Math.round((passed.length / appeared.length) * 100) : null,
+      passRatePct: appeared.length > 0 ? calculateExactPercentage(passed.length, appeared.length) : null,
       averagePct: avgPct,
       highestScoreLabel,
     },
@@ -226,7 +228,7 @@ export function computeSubjectWiseResult(
     if (mark && mark.obtainedMarks !== null && !isNaN(Number(mark.obtainedMarks))) {
       const obt = Number(mark.obtainedMarks);
       const total = Number(mark.totalMarks) || maxMarks || 100;
-      const pct = Math.round((obt / total) * 100);
+      const pct = calculateExactPercentage(obt, total);
       const info = calculateExamGradeInfo(pct, passingPct);
       return {
         student: std,
@@ -261,7 +263,7 @@ export function computeSubjectWiseResult(
 
   const avgPct =
     appeared.length > 0
-      ? Math.round(appeared.reduce((sum, r) => sum + (r.percentage ?? 0), 0) / appeared.length)
+      ? truncateTo2Decimals(appeared.reduce((sum, r) => sum + (r.percentage ?? 0), 0) / appeared.length)
       : null;
 
   const top = [...appeared].sort((a, b) => (b.obtainedMarks ?? 0) - (a.obtainedMarks ?? 0))[0];
@@ -277,7 +279,7 @@ export function computeSubjectWiseResult(
       passedCount: passed.length,
       failedCount: failed.length,
       pendingCount: pending.length,
-      passRatePct: appeared.length > 0 ? Math.round((passed.length / appeared.length) * 100) : null,
+      passRatePct: appeared.length > 0 ? calculateExactPercentage(passed.length, appeared.length) : null,
       averagePct: avgPct,
       highestScoreLabel,
     },
@@ -344,13 +346,15 @@ export function generateClassOrSectionResultPDF(
   settings?: SystemSettings
 ): void {
   const papers = exam.subjects || [];
+  const passingPct = exam.passingPercentage ?? 60;
+  const highlightThresh = Math.max(passingPct, settings?.lowMarksThreshold ?? 60);
   const useLandscape = papers.length > 4 || includeSectionCol;
   const doc = new jsPDF({ orientation: useLandscape ? 'landscape' : 'portrait' });
 
   drawSchoolPdfBanner(
     doc,
     `EXAMINATION RESULT GAZETTE — ${exam.name.toUpperCase()} (${exam.category})`,
-    `Class: ${className} | Scope: ${sectionLabel} | Date: ${exam.date} | Passing Threshold: ${exam.passingPercentage ?? 60}% | Total: ${stats.totalStudents} | Appeared: ${stats.appearedCount} | Passed: ${stats.passedCount} | Failed: ${stats.failedCount} | Pass Rate: ${stats.passRatePct !== null ? `${stats.passRatePct}%` : 'N/A'} | Avg: ${stats.averagePct !== null ? `${stats.averagePct}%` : 'N/A'}`,
+    `Class: ${className} | Scope: ${sectionLabel} | Date: ${exam.date} | Pass: ${passingPct}% | Shaded Cells = Below ${highlightThresh}% | Passed: ${stats.passedCount}/${stats.appearedCount} (${stats.passRatePct !== null ? `${stats.passRatePct}%` : 'N/A'}) | Avg: ${stats.averagePct !== null ? `${stats.averagePct}%` : 'N/A'}`,
     settings
   );
 
@@ -366,6 +370,11 @@ export function generateClassOrSectionResultPDF(
     'Result',
   ];
 
+  const subjectColStart = includeSectionCol ? 4 : 3;
+  const subjectColEnd = subjectColStart + papers.length - 1;
+  const pctColIdx = subjectColEnd + 2;
+  const resultColIdx = subjectColEnd + 4;
+
   const bodyRows = results.map((r) => [
     r.rank ? `#${r.rank}` : '-',
     r.student.rollNo,
@@ -374,7 +383,11 @@ export function generateClassOrSectionResultPDF(
     ...papers.map((p) => {
       const m = r.subjectMarks[p.subjectName];
       if (m?.notEnrolled) return 'N/A';
-      return m && m.obtainedMarks !== null ? `${m.obtainedMarks}` : '-';
+      if (m && m.obtainedMarks !== null) {
+        const isBelow = m.isLow || (m.percentage !== null && m.percentage < highlightThresh);
+        return isBelow ? `${m.obtainedMarks}*` : `${m.obtainedMarks}`;
+      }
+      return '-';
     }),
     r.hasAnyMark ? `${r.totalObtained}/${r.totalMaxEntered}` : '-',
     r.percentage !== null ? `${r.percentage}%` : '-',
@@ -406,6 +419,35 @@ export function generateClassOrSectionResultPDF(
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
+    didParseCell: (data) => {
+      if (data.section !== 'body') return;
+      const rowResult = results[data.row.index];
+      if (!rowResult) return;
+
+      if (data.column.index >= subjectColStart && data.column.index <= subjectColEnd) {
+        data.cell.styles.halign = 'center';
+        const paper = papers[data.column.index - subjectColStart];
+        const m = paper ? rowResult.subjectMarks[paper.subjectName] : undefined;
+        if (m?.notEnrolled) {
+          data.cell.styles.fillColor = [241, 245, 249];
+          data.cell.styles.textColor = [148, 163, 184];
+        } else if (m && m.obtainedMarks !== null && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh))) {
+          data.cell.styles.fillColor = [254, 215, 215];
+          data.cell.styles.textColor = [153, 27, 27];
+          data.cell.styles.fontStyle = 'bold';
+        }
+      } else if (data.column.index === pctColIdx && rowResult.percentage !== null && rowResult.percentage < highlightThresh) {
+        data.cell.styles.halign = 'center';
+        data.cell.styles.fillColor = [254, 215, 215];
+        data.cell.styles.textColor = [153, 27, 27];
+        data.cell.styles.fontStyle = 'bold';
+      } else if (data.column.index === resultColIdx && rowResult.result === 'FAIL') {
+        data.cell.styles.halign = 'center';
+        data.cell.styles.fillColor = [254, 215, 215];
+        data.cell.styles.textColor = [153, 27, 27];
+        data.cell.styles.fontStyle = 'bold';
+      }
+    },
   });
 
   drawSignatureFooter(doc);
@@ -427,11 +469,13 @@ export function generateSubjectWiseResultPDF(
   settings?: SystemSettings
 ): void {
   const doc = new jsPDF({ orientation: 'portrait' });
+  const passingPct = exam.passingPercentage ?? 60;
+  const highlightThresh = Math.max(passingPct, settings?.lowMarksThreshold ?? 60);
 
   drawSchoolPdfBanner(
     doc,
     `SUBJECT-WISE RESULT REPORT — ${subjectName.toUpperCase()}`,
-    `Exam: ${exam.name} (${exam.category}) | Class: ${className} (${sectionLabel}) | Max Marks: ${maxMarks} | Passing: ${exam.passingPercentage ?? 60}% | Passed: ${stats.passedCount}/${stats.appearedCount} (${stats.passRatePct ?? 0}%) | Avg: ${stats.averagePct ?? 0}%`,
+    `Exam: ${exam.name} (${exam.category}) | Class: ${className} (${sectionLabel}) | Max: ${maxMarks} | Pass: ${passingPct}% | Highlighted = Below ${highlightThresh}% | Passed: ${stats.passedCount}/${stats.appearedCount} (${stats.passRatePct ?? 0}%)`,
     settings
   );
 
@@ -467,6 +511,21 @@ export function generateSubjectWiseResultPDF(
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
+    didParseCell: (data) => {
+      if (data.section !== 'body') return;
+      const rowRes = results[data.row.index];
+      if (!rowRes) return;
+      const isBelow =
+        rowRes.obtainedMarks !== null &&
+        (rowRes.isLow || (rowRes.percentage !== null && rowRes.percentage < highlightThresh));
+      if (isBelow) {
+        data.cell.styles.fillColor = [254, 215, 215];
+        data.cell.styles.textColor = [153, 27, 27];
+        if (data.column.index >= 5) {
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
+    },
   });
 
   drawSignatureFooter(doc);
@@ -488,11 +547,12 @@ export function generateStudentResultCardPDF(
   const std = row.student;
   const papers = getStudentEnrolledPapers(exam, std);
   const passingPct = exam.passingPercentage ?? 60;
+  const highlightThresh = Math.max(passingPct, settings?.lowMarksThreshold ?? 60);
 
   drawSchoolPdfBanner(
     doc,
     `OFFICIAL STUDENT MARKSHEET — ${exam.name.toUpperCase()}`,
-    `Term: ${exam.category} | Exam Date: ${exam.date} | Passing Criteria: ${passingPct}%`,
+    `Term: ${exam.category} | Exam Date: ${exam.date} | Pass: ${passingPct}% | Highlighted Subjects = Below ${highlightThresh}%`,
     settings
   );
 
@@ -518,15 +578,16 @@ export function generateStudentResultCardPDF(
   const body = papers.map((p, idx) => {
     const m = row.subjectMarks[p.subjectName];
     const hasMark = m && m.obtainedMarks !== null;
+    const isBelow = hasMark && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
     return [
       idx + 1,
-      p.subjectName,
+      isBelow ? `${p.subjectName} (<${highlightThresh}%)` : p.subjectName,
       p.totalMarks,
       p.passMarks,
       hasMark ? String(m.obtainedMarks) : '-',
       hasMark && m.percentage !== null ? `${m.percentage}%` : '-',
       hasMark ? m.grade : 'N/A',
-      hasMark ? (m.isLow ? 'FAIL' : 'PASS') : 'PENDING',
+      hasMark ? (m.isLow ? 'FAIL' : isBelow ? `BELOW ${highlightThresh}%` : 'PASS') : 'PENDING',
     ];
   });
 
@@ -547,6 +608,19 @@ export function generateStudentResultCardPDF(
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252],
+    },
+    didParseCell: (data) => {
+      if (data.section !== 'body') return;
+      const p = papers[data.row.index];
+      if (!p) return;
+      const m = row.subjectMarks[p.subjectName];
+      const hasMark = m && m.obtainedMarks !== null;
+      const isBelow = hasMark && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
+      if (isBelow) {
+        data.cell.styles.fillColor = [254, 215, 215];
+        data.cell.styles.textColor = [153, 27, 27];
+        data.cell.styles.fontStyle = 'bold';
+      }
     },
   });
 

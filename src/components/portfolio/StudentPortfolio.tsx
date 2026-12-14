@@ -45,6 +45,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { compressPassportPhoto } from '../../utils/imageUtils';
+import { getMarkExactPercentage } from '../../utils/examExcelUtils';
 
 interface StudentPortfolioProps {
   studentId: string;
@@ -815,9 +816,11 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                     {marks.map((m) => {
                       const ex = getExamForMark(m.examinationId);
                       const passThreshold = ex?.passingPercentage ?? 60;
-                      const isLow = m.percentage !== null && m.percentage < passThreshold;
+                      const highlightThreshold = Math.max(passThreshold, 60);
+                      const exactPct = getMarkExactPercentage(m);
+                      const isLow = exactPct !== null && exactPct < highlightThreshold;
                       return (
-                        <tr key={m.id} className={isLow ? 'bg-rose-50/50' : 'hover:bg-slate-50'}>
+                        <tr key={m.id} className={isLow ? 'bg-rose-100/85 text-rose-950' : 'hover:bg-slate-50'}>
                           <td className="py-2.5 px-3">
                             <div className="font-semibold text-slate-800">{ex?.name || m.examName || 'Archived Examination'}</div>
                             <div className="text-[10px] text-slate-400">
@@ -825,8 +828,13 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                               {!ex && <span className="ml-1 text-amber-600 font-semibold">(Preserved)</span>}
                             </div>
                           </td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-900">
+                          <td className="py-2.5 px-3 font-bold text-slate-900">
                             {m.subjectName}
+                            {isLow && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-200 text-rose-900 text-[9px] font-extrabold">
+                                Below {highlightThreshold}%
+                              </span>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
                           <td className="py-2.5 px-3 font-bold text-slate-800">
@@ -836,11 +844,11 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                             <span
                               className={`px-2 py-0.5 rounded font-bold ${
                                 isLow
-                                  ? 'bg-rose-600 text-white'
+                                  ? 'bg-rose-700 text-white'
                                   : 'bg-emerald-100 text-emerald-800'
                               }`}
                             >
-                              {m.percentage !== null ? `${m.percentage}%` : 'N/A'}
+                              {exactPct !== null ? `${exactPct}%` : 'N/A'}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-bold">{m.grade}</td>
@@ -879,15 +887,24 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                     </div>
                     <div className="space-y-1.5 text-slate-700">
                       {records.map((rec) => {
-                        const isLow = rec.percentage !== null && rec.percentage < (exam.passingPercentage ?? 60);
+                        const thresh = Math.max(exam.passingPercentage ?? 60, 60);
+                        const exactPct = getMarkExactPercentage(rec);
+                        const isLow = exactPct !== null && exactPct < thresh;
                         return (
-                          <div key={rec.id} className="flex justify-between items-center gap-2">
+                          <div
+                            key={rec.id}
+                            className={`flex justify-between items-center gap-2 ${
+                              isLow
+                                ? 'bg-rose-100/90 border border-rose-300 text-rose-950 rounded-lg px-2.5 py-1.5 font-semibold'
+                                : 'px-1 py-0.5'
+                            }`}
+                          >
                             <span>
                               {rec.subjectName} (Total: {rec.totalMarks})
                             </span>
-                            <span className={`font-bold ${isLow ? 'text-rose-700' : 'text-slate-900'}`}>
+                            <span className={`font-bold ${isLow ? 'text-rose-900' : 'text-slate-900'}`}>
                               {rec.obtainedMarks ?? '-'} / {rec.totalMarks} (
-                              {rec.percentage !== null ? `${rec.percentage}%` : '-'} - Grade {rec.grade})
+                              {exactPct !== null ? `${exactPct}%` : '-'} - Grade {rec.grade})
                             </span>
                           </div>
                         );
@@ -923,15 +940,24 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                     </div>
                     <div className="space-y-1.5 text-slate-700">
                       {records.map((rec) => {
-                        const isLow = rec.percentage !== null && rec.percentage < (exam.passingPercentage ?? 60);
+                        const thresh = Math.max(exam.passingPercentage ?? 60, 60);
+                        const exactPct = getMarkExactPercentage(rec);
+                        const isLow = exactPct !== null && exactPct < thresh;
                         return (
-                          <div key={rec.id} className="flex justify-between items-center gap-2">
+                          <div
+                            key={rec.id}
+                            className={`flex justify-between items-center gap-2 ${
+                              isLow
+                                ? 'bg-rose-100/90 border border-rose-300 text-rose-950 rounded-lg px-2.5 py-1.5 font-semibold'
+                                : 'px-1 py-0.5'
+                            }`}
+                          >
                             <span>
                               {rec.subjectName} (Total: {rec.totalMarks})
                             </span>
-                            <span className={`font-bold ${isLow ? 'text-rose-700' : 'text-slate-900'}`}>
+                            <span className={`font-bold ${isLow ? 'text-rose-900' : 'text-slate-900'}`}>
                               {rec.obtainedMarks ?? '-'} / {rec.totalMarks} (
-                              {rec.percentage !== null ? `${rec.percentage}%` : '-'} - Grade {rec.grade})
+                              {exactPct !== null ? `${exactPct}%` : '-'} - Grade {rec.grade})
                             </span>
                           </div>
                         );
@@ -977,24 +1003,26 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                     {midTermMarks.map((m) => {
                       const ex = getExamForMark(m.examinationId);
                       const passPct = ex?.passingPercentage ?? 60;
-                      const isLow = m.percentage !== null && m.percentage < passPct;
+                      const highlightThresh = Math.max(passPct, 60);
+                      const exactPct = getMarkExactPercentage(m);
+                      const isLow = exactPct !== null && exactPct < highlightThresh;
                       return (
-                        <tr key={m.id} className={isLow ? 'bg-rose-50' : ''}>
+                        <tr key={m.id} className={isLow ? 'bg-rose-100/85 text-rose-950' : ''}>
                           <td className="py-2.5 px-3 text-slate-600">{ex?.name || 'Mid-Term'}</td>
-                          <td className="py-2.5 px-3 font-medium text-slate-900">{m.subjectName}</td>
+                          <td className="py-2.5 px-3 font-bold text-slate-900">{m.subjectName}</td>
                           <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
                           <td className="py-2.5 px-3 font-bold text-slate-800">{m.obtainedMarks ?? '-'}</td>
                           <td className="py-2.5 px-3">
-                            <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
-                              {m.percentage !== null ? `${m.percentage}%` : '-'}
+                            <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-700 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                              {exactPct !== null ? `${exactPct}%` : '-'}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-bold">{m.grade}</td>
                           <td className="py-2.5 px-3">
-                            {m.percentage === null ? (
+                            {exactPct === null ? (
                               <span className="text-slate-400 font-semibold">Pending</span>
                             ) : isLow ? (
-                              <span className="text-rose-700 font-bold">Needs Improvement (&lt;{passPct}%)</span>
+                              <span className="text-rose-800 font-bold">Needs Improvement (&lt;{highlightThresh}%)</span>
                             ) : (
                               <span className="text-emerald-700 font-semibold">Passed</span>
                             )}
@@ -1044,24 +1072,26 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                       {targetRows.map((m) => {
                         const ex = getExamForMark(m.examinationId);
                         const passPct = ex?.passingPercentage ?? 60;
-                        const isLow = m.percentage !== null && m.percentage < passPct;
+                        const highlightThresh = Math.max(passPct, 60);
+                        const exactPct = getMarkExactPercentage(m);
+                        const isLow = exactPct !== null && exactPct < highlightThresh;
                         return (
-                          <tr key={m.id} className={isLow ? 'bg-rose-50' : ''}>
+                          <tr key={m.id} className={isLow ? 'bg-rose-100/85 text-rose-950' : ''}>
                             <td className="py-2.5 px-3 text-slate-600">{ex?.name || 'Exam'}</td>
-                            <td className="py-2.5 px-3 font-medium text-slate-900">{m.subjectName}</td>
+                            <td className="py-2.5 px-3 font-bold text-slate-900">{m.subjectName}</td>
                             <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
                             <td className="py-2.5 px-3 font-bold text-slate-800">{m.obtainedMarks ?? '-'}</td>
                             <td className="py-2.5 px-3">
-                              <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
-                                {m.percentage !== null ? `${m.percentage}%` : '-'}
+                              <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-700 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                                {exactPct !== null ? `${exactPct}%` : '-'}
                               </span>
                             </td>
                             <td className="py-2.5 px-3 font-bold">{m.grade}</td>
                             <td className="py-2.5 px-3">
-                              {m.percentage === null ? (
+                              {exactPct === null ? (
                                 <span className="text-slate-400 font-semibold">Pending</span>
                               ) : isLow ? (
-                                <span className="text-rose-700 font-bold">Needs Improvement (&lt;{passPct}%)</span>
+                                <span className="text-rose-800 font-bold">Needs Improvement (&lt;{highlightThresh}%)</span>
                               ) : (
                                 <span className="text-emerald-700 font-semibold">Passed</span>
                               )}
@@ -1362,28 +1392,37 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
             <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider pb-2 border-b border-slate-100">
               Academic Improvement Alerts & Remedial Plans
             </h3>
-            {marks.filter((m) => m.percentage !== null && m.percentage < 60).length === 0 ? (
-              <div className="p-6 text-center text-slate-500 bg-emerald-50 rounded-xl text-xs">
-                All subject scores are 60% or higher. No academic improvement alert active.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {marks.filter((m) => m.percentage !== null && m.percentage < 60).map((m) => (
-                  <div key={m.id} className="p-4 rounded-xl border-2 border-rose-300 bg-rose-50/70 text-xs space-y-2">
-                    <div className="flex justify-between items-center font-bold text-rose-950">
-                      <span>Low Marks Alert: {m.subjectName}</span>
-                      <span className="bg-rose-600 text-white px-2 py-0.5 rounded text-[11px]">{m.percentage}%</span>
-                    </div>
-                    <p className="text-rose-900">
-                      Obtained {m.obtainedMarks} out of {m.totalMarks}. Student needs immediate tutoring support and remedial practice in this subject.
-                    </p>
-                    <div className="text-[11px] text-slate-600 pt-1">
-                      Subject Specialist: <strong>{m.teacherName}</strong> • Date Recorded: {m.date}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            {(() => {
+              const lowAlertMarks = marks.filter((m) => {
+                const exactPct = getMarkExactPercentage(m);
+                return exactPct !== null && exactPct < 60;
+              });
+              return lowAlertMarks.length === 0 ? (
+                <div className="p-6 text-center text-slate-500 bg-emerald-50 rounded-xl text-xs">
+                  All subject scores are 60% or higher. No academic improvement alert active.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {lowAlertMarks.map((m) => {
+                    const exactPct = getMarkExactPercentage(m);
+                    return (
+                      <div key={m.id} className="p-4 rounded-xl border-2 border-rose-300 bg-rose-50/70 text-xs space-y-2">
+                        <div className="flex justify-between items-center font-bold text-rose-950">
+                          <span>Low Marks Alert: {m.subjectName}</span>
+                          <span className="bg-rose-600 text-white px-2 py-0.5 rounded text-[11px]">{exactPct}%</span>
+                        </div>
+                        <p className="text-rose-900">
+                          Obtained {m.obtainedMarks} out of {m.totalMarks}. Student needs immediate tutoring support and remedial practice in this subject.
+                        </p>
+                        <div className="text-[11px] text-slate-600 pt-1">
+                          Subject Specialist: <strong>{m.teacherName}</strong> • Date Recorded: {m.date}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         )}
 

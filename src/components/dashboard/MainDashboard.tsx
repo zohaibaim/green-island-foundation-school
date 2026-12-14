@@ -21,6 +21,7 @@ import {
   LogIn,
 } from 'lucide-react';
 import { StudentAlert, AlertSeverity } from '../../types';
+import { getMarkExactPercentage } from '../../utils/examExcelUtils';
 
 interface MainDashboardProps {
   onSelectStudent: (studentId: string) => void;
@@ -31,7 +32,18 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
   onSelectStudent,
   onNavigateToTab,
 }) => {
-  const { isVisitor, openLoginModal } = useAuth();
+  const { isVisitor, openLoginModal, currentRole } = useAuth();
+  const canOpenPortfolio =
+    currentRole === 'admin' || currentRole === 'principal' || currentRole === 'class_teacher';
+  const canOpenReports =
+    currentRole === 'admin' ||
+    currentRole === 'principal' ||
+    currentRole === 'class_teacher' ||
+    currentRole === 'subject_coordinator' ||
+    currentRole === 'it_department';
+  const canOpenBulkExamExcel =
+    currentRole === 'admin' || currentRole === 'principal' || currentRole === 'it_department';
+  const canOpenOperationsTabs = canOpenPortfolio;
   const settings = StorageService.getSettings();
   const students = StorageService.getStudents();
   const classes = StorageService.getClasses();
@@ -67,7 +79,10 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
   // Academic stats (<60% low marks)
   const lowMarksRecords = useMemo(() => {
-    return marks.filter((m) => m.obtainedMarks !== null && m.percentage !== null && m.percentage < (settings.lowMarksThreshold || 60));
+    return marks.filter((m) => {
+      const exactPct = getMarkExactPercentage(m);
+      return m.obtainedMarks !== null && exactPct !== null && exactPct < (settings.lowMarksThreshold || 60);
+    });
   }, [marks, settings]);
 
   const uniqueLowMarksStudents = useMemo(() => {
@@ -157,19 +172,31 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              onClick={() => onNavigateToTab('alerts')}
-              className="px-3 sm:px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center space-x-1.5"
-            >
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Parent Desk ({studentsRequiringContact.length})</span>
-            </button>
-            <button
-              onClick={() => onNavigateToTab('reports')}
-              className="px-3 sm:px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-medium transition-all"
-            >
-              Export Reports
-            </button>
+            {canOpenOperationsTabs && (
+              <button
+                onClick={() => onNavigateToTab('alerts')}
+                className="px-3 sm:px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center space-x-1.5"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Parent Desk ({studentsRequiringContact.length})</span>
+              </button>
+            )}
+            {canOpenBulkExamExcel && (
+              <button
+                onClick={() => onNavigateToTab('excel_import')}
+                className="px-3 sm:px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-bold transition-all shadow-md"
+              >
+                Bulk Exam Excel Upload
+              </button>
+            )}
+            {canOpenReports && (
+              <button
+                onClick={() => onNavigateToTab('reports')}
+                className="px-3 sm:px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-xl text-xs font-bold transition-all"
+              >
+                {currentRole === 'subject_coordinator' ? 'Class & Subject Reports' : 'Export Reports'}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -283,13 +310,15 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             </div>
           </div>
 
-          <button
-            onClick={() => onNavigateToTab('alerts')}
-            className="text-xs font-bold text-rose-700 hover:text-rose-900 flex items-center space-x-1 hover:underline"
-          >
-            <span>Open Dedicated Parent Action Desk</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+          {canOpenOperationsTabs && (
+            <button
+              onClick={() => onNavigateToTab('alerts')}
+              className="text-xs font-bold text-rose-700 hover:text-rose-900 flex items-center space-x-1 hover:underline"
+            >
+              <span>Open Dedicated Parent Action Desk</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {studentsRequiringContact.length === 0 ? (
@@ -394,12 +423,23 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end space-x-1.5">
-                          <button
-                            onClick={() => onSelectStudent(student.id)}
-                            className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors"
-                          >
-                            Open Portfolio
-                          </button>
+                          {canOpenPortfolio ? (
+                            <button
+                              onClick={() => onSelectStudent(student.id)}
+                              className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors"
+                            >
+                              Open Portfolio
+                            </button>
+                          ) : canOpenReports ? (
+                            <button
+                              onClick={() => onNavigateToTab('reports')}
+                              className="px-2.5 py-1 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition-colors"
+                            >
+                              View Reports
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Read-Only</span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -497,12 +537,14 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                 </span>
               )}
             </span>
-            <button
-              onClick={() => onNavigateToTab('attendance')}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-900"
-            >
-              Manage Attendance →
-            </button>
+            {canOpenOperationsTabs && (
+              <button
+                onClick={() => onNavigateToTab('attendance')}
+                className="text-xs font-bold text-emerald-700 hover:text-emerald-900"
+              >
+                Manage Attendance →
+              </button>
+            )}
           </div>
         </div>
 
@@ -528,7 +570,10 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                   className="p-2.5 rounded-xl border border-rose-100 bg-rose-50/40 flex items-center justify-between text-xs"
                 >
                   <div>
-                    <span className="font-bold text-slate-900 cursor-pointer hover:underline" onClick={() => onSelectStudent(rec.studentId)}>
+                    <span
+                      className={`font-bold text-slate-900 ${canOpenPortfolio ? 'cursor-pointer hover:underline' : ''}`}
+                      onClick={() => canOpenPortfolio && onSelectStudent(rec.studentId)}
+                    >
                       {rec.studentName}
                     </span>{' '}
                     <span className="text-slate-400">(Roll #{rec.rollNo})</span>
@@ -538,7 +583,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                   </div>
                   <div className="text-right">
                     <span className="text-xs font-bold text-rose-600 bg-white px-2 py-0.5 rounded border border-rose-200 shadow-xs">
-                      {rec.percentage}%
+                      {getMarkExactPercentage(rec)}%
                     </span>
                     <div className="text-[10px] text-rose-500 font-semibold mt-0.5">
                       Needs Help
@@ -553,12 +598,22 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             <span className="text-xs text-slate-500">
               Total {lowMarksRecords.length} low mark alerts
             </span>
-            <button
-              onClick={() => onNavigateToTab('academics')}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-900"
-            >
-              Marks & Examinations →
-            </button>
+            {(canOpenOperationsTabs || currentRole === 'subject_teacher') && (
+              <button
+                onClick={() => onNavigateToTab('academics')}
+                className="text-xs font-bold text-emerald-700 hover:text-emerald-900"
+              >
+                Marks & Examinations →
+              </button>
+            )}
+            {canOpenReports && !canOpenOperationsTabs && (
+              <button
+                onClick={() => onNavigateToTab('reports')}
+                className="text-xs font-bold text-indigo-700 hover:text-indigo-900"
+              >
+                Class & Subject Reports →
+              </button>
+            )}
           </div>
         </div>
 
@@ -580,12 +635,14 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                   {repeatedNotebookCount} students with ≥3 missing copies in same subject
                 </div>
               </div>
-              <button
-                onClick={() => onNavigateToTab('monitoring')}
-                className="px-2.5 py-1 bg-amber-600 text-white font-bold rounded-lg text-[11px] hover:bg-amber-700"
-              >
-                Inspect
-              </button>
+              {(canOpenOperationsTabs || currentRole === 'subject_teacher') && (
+                <button
+                  onClick={() => onNavigateToTab('monitoring')}
+                  className="px-2.5 py-1 bg-amber-600 text-white font-bold rounded-lg text-[11px] hover:bg-amber-700"
+                >
+                  Inspect
+                </button>
+              )}
             </div>
 
             <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200/70 flex items-center justify-between text-xs">
@@ -595,12 +652,14 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                   {pendingComplaints} pending review • {repeatedComplaintsCount} with 3+ repeated incidents
                 </div>
               </div>
-              <button
-                onClick={() => onNavigateToTab('complaints')}
-                className="px-2.5 py-1 bg-rose-600 text-white font-bold rounded-lg text-[11px] hover:bg-rose-700"
-              >
-                Inspect
-              </button>
+              {(canOpenOperationsTabs || currentRole === 'subject_teacher') && (
+                <button
+                  onClick={() => onNavigateToTab('complaints')}
+                  className="px-2.5 py-1 bg-rose-600 text-white font-bold rounded-lg text-[11px] hover:bg-rose-700"
+                >
+                  Inspect
+                </button>
+              )}
             </div>
 
             <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70 flex items-center justify-between text-xs">
@@ -610,23 +669,27 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                   {parentMeetings.length} total meetings recorded • {parentMeetings.filter((m) => m.meetingStatus === 'Scheduled').length} upcoming
                 </div>
               </div>
-              <button
-                onClick={() => onNavigateToTab('parent_meetings')}
-                className="px-2.5 py-1 bg-emerald-700 text-white font-bold rounded-lg text-[11px] hover:bg-emerald-800"
-              >
-                Log
-              </button>
+              {canOpenOperationsTabs && (
+                <button
+                  onClick={() => onNavigateToTab('parent_meetings')}
+                  className="px-2.5 py-1 bg-emerald-700 text-white font-bold rounded-lg text-[11px] hover:bg-emerald-800"
+                >
+                  Log
+                </button>
+              )}
             </div>
           </div>
 
           <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between">
             <span className="text-xs text-slate-500">Continuous 360° student tracking</span>
-            <button
-              onClick={() => onNavigateToTab('students')}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-900"
-            >
-              All Student Portfolios →
-            </button>
+            {canOpenPortfolio && (
+              <button
+                onClick={() => onNavigateToTab('students')}
+                className="text-xs font-bold text-emerald-700 hover:text-emerald-900"
+              >
+                All Student Portfolios →
+              </button>
+            )}
           </div>
         </div>
       </div>

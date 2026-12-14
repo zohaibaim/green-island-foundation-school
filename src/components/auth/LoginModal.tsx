@@ -238,11 +238,21 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isStandalone = false }) 
         });
       }
 
+      const defaultDesignationMap: Record<UserRole, string> = {
+        admin: 'School Administrator',
+        principal: 'School Principal',
+        class_teacher: 'Class Teacher',
+        subject_teacher: 'Subject Teacher',
+        subject_coordinator: 'Coordinator of Subjects',
+        it_department: 'IT Department',
+        general_user: 'General Staff',
+      };
+
       const res = StorageService.registerPendingUser({
         name: cleanName,
         email: cleanEmail,
         phone: cleanPhone,
-        designation: cleanDesignation || (signupRole === 'class_teacher' ? 'Class Teacher' : 'Subject Teacher'),
+        designation: cleanDesignation || defaultDesignationMap[signupRole] || 'Staff Member',
         role: signupRole,
         password: signupPassword,
         isActive: true,
@@ -518,6 +528,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isStandalone = false }) 
                 >
                   <option value="subject_teacher">Subject Teacher (Specialist in One or Multiple Subjects)</option>
                   <option value="class_teacher">Class Teacher (Incharge of a Specific Class & Section)</option>
+                  <option value="subject_coordinator">Coordinator of Subjects (Dashboard &amp; Class/Subject Reports Only)</option>
+                  <option value="it_department">IT Department (Dashboard, Reports &amp; Bulk Exam Excel Upload)</option>
                   <option value="principal">School Principal / Vice Principal</option>
                   <option value="general_user">General Staff / Auditor</option>
                 </select>

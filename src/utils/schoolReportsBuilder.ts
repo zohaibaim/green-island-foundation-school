@@ -1,4 +1,5 @@
 import { StorageService } from '../db/storage';
+import { getMarkExactPercentage } from './examExcelUtils';
 import {
   AttendanceRecord,
   DailyActivity,
@@ -75,12 +76,13 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
 
       const rows: (string | number)[][] = stdMarks.map((m) => {
         const ex = exams.find((e) => e.id === m.examinationId);
+        const exactPct = getMarkExactPercentage(m);
         return [
           ex?.name || m.examName || 'Examination',
           m.subjectName,
           m.obtainedMarks !== null ? m.obtainedMarks : '-',
           m.totalMarks,
-          m.percentage !== null ? `${m.percentage}%` : '-',
+          exactPct !== null ? `${exactPct}%` : '-',
           m.grade,
           m.teacherName || '-',
         ];
@@ -171,7 +173,8 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       if (subjectFilter !== 'ALL' && m.subjectName !== subjectFilter) return false;
       const ex = exams.find((e) => e.id === m.examinationId);
       const effectiveThresh = ex?.passingPercentage ?? thresh;
-      return m.obtainedMarks !== null && m.percentage !== null && m.percentage < effectiveThresh;
+      const exactPct = getMarkExactPercentage(m);
+      return m.obtainedMarks !== null && exactPct !== null && exactPct < effectiveThresh;
     });
 
     return {
@@ -179,6 +182,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       rows: filtered.map((m) => {
         const std = studentById.get(m.studentId);
         const ex = exams.find((e) => e.id === m.examinationId);
+        const exactPct = getMarkExactPercentage(m);
         return [
           m.rollNo,
           m.studentName,
@@ -186,7 +190,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
           ex?.name || m.examName || 'Exam',
           m.subjectName,
           `${m.obtainedMarks} / ${m.totalMarks}`,
-          `${m.percentage}%`,
+          exactPct !== null ? `${exactPct}%` : '-',
           m.teacherName || '-',
         ];
       }),

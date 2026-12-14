@@ -56,6 +56,7 @@ export interface ParsedExamSubjectCell {
   rawInput: string;
   percentage: number | null;
   grade: string;
+  attendanceStatus?: 'Present' | 'Absent' | 'Leave';
   allowed: boolean;
   notEnrolled?: boolean;
   error?: string;
@@ -116,9 +117,94 @@ export function calculateExactPercentage(
   return Math.trunc(scaled) / 100;
 }
 
+export function isMarkAbsent(
+  mark: Pick<StudentMarkRecord, 'attendanceStatus' | 'grade'> | null | undefined
+): boolean {
+  if (!mark) return false;
+  if (mark.attendanceStatus === 'Absent') return true;
+  return /^(absent|ab)$/i.test(String(mark.grade || '').trim());
+}
+
+export function isMarkLeave(
+  mark: Pick<StudentMarkRecord, 'attendanceStatus' | 'grade'> | null | undefined
+): boolean {
+  if (!mark) return false;
+  if (mark.attendanceStatus === 'Leave') return true;
+  return /^(leave|lv)$/i.test(String(mark.grade || '').trim());
+}
+
+export function classifyMarkInput(raw: any): {
+  value: number | null;
+  status: 'Present' | 'Absent' | 'Leave' | 'Blank';
+  rawText: string;
+  invalid: boolean;
+} {
+  if (raw === undefined || raw === null) {
+    return { value: null, status: 'Blank', rawText: '', invalid: false };
+  }
+  if (typeof raw === 'number') {
+    if (isNaN(raw)) return { value: null, status: 'Blank', rawText: '', invalid: true };
+    return { value: Math.round(raw * 100) / 100, status: 'Present', rawText: String(raw), invalid: false };
+  }
+  const text = String(raw).trim();
+  if (text === '' || text === '-' || /^n\s*\/?\s*a$/i.test(text)) {
+    return { value: null, status: 'Blank', rawText: text, invalid: false };
+  }
+
+  // Detect Absent / Leave inputs (letters only, no digits)
+  if (!/\d/.test(text)) {
+    const letters = text.toLowerCase().replace(/[^a-z]/g, '');
+    if (
+      letters === 'a' ||
+      letters === 'ab' ||
+      letters === 'abs' ||
+      letters === 'abnt' ||
+      letters === 'absnt' ||
+      letters === 'absen' ||
+      letters === 'absent' ||
+      letters === 'absentee' ||
+      letters === 'asben' ||
+      letters === 'asbent' ||
+      letters === 'abset' ||
+      letters === 'absant' ||
+      letters === 'abcent' ||
+      letters === 'abent' ||
+      letters.startsWith('abs') ||
+      letters.startsWith('asb') ||
+      letters.startsWith('abn') ||
+      letters.startsWith('abe')
+    ) {
+      return { value: 0, status: 'Absent', rawText: text, invalid: false };
+    }
+    if (
+      letters === 'l' ||
+      letters === 'lv' ||
+      letters === 'lev' ||
+      letters === 'leav' ||
+      letters === 'leave' ||
+      letters === 'exempt' ||
+      letters.startsWith('leav') ||
+      letters.endsWith('leave')
+    ) {
+      return { value: null, status: 'Leave', rawText: text, invalid: false };
+    }
+  }
+
+  // Support "42/50" or "42/50 (84%)" format gracefully
+  const slashMatch = text.match(/^(-?\d+(?:\.\d+)?)\s*\//);
+  const candidate = slashMatch ? slashMatch[1] : text;
+  const num = Number(candidate);
+  if (isNaN(num) || candidate === '') {
+    return { value: null, status: 'Blank', rawText: text, invalid: true };
+  }
+  return { value: Math.round(num * 100) / 100, status: 'Present', rawText: text, invalid: false };
+}
+
 export function getMarkExactPercentage(
-  mark: Pick<StudentMarkRecord, 'obtainedMarks' | 'totalMarks' | 'percentage'>
+  mark: Pick<StudentMarkRecord, 'obtainedMarks' | 'totalMarks' | 'percentage' | 'attendanceStatus' | 'grade'>
 ): number | null {
+  if (isMarkLeave(mark)) return null;
+  if (isMarkAbsent(mark)) return 0;
   if (mark.obtainedMarks !== null && mark.obtainedMarks !== undefined && mark.totalMarks > 0) {
     return calculateExactPercentage(mark.obtainedMarks, mark.totalMarks);
   }
@@ -204,7 +290,7 @@ function buildSectionMarksSheet(
       `Exam: ${exam.name} | Term: ${exam.category} | Date: ${exam.date} | Class: ${classObj.name} | Scope: ${sectionLabel}${groupTitle ? ` | Group: ${groupTitle}` : ''} | Passing %: ${passingPct}%`,
     ],
     [
-      'Instructions: Enter obtained marks (0 to Max Marks) in active subject columns. Leave "N/A" subjects blank/untouched — Student Total, Percentage (%), Grade & Result calculate automatically.',
+      'Instructions: Enter obtained marks (0 to Max), type AB / Absent (counts as 0 in percentage), or type L / Leave (excludes subject from total & percentage). Leave "N/A" subjects untouched.',
     ],
     headers,
   ];
@@ -262,16 +348,26 @@ function buildSectionMarksSheet(
           m.studentId === std.id &&
           m.subjectName.toLowerCase() === paper.subjectName.toLowerCase()
       );
-      if (found && found.obtainedMarks !== null && !isNaN(Number(found.obtainedMarks))) {
-        const val = Number(found.obtainedMarks);
-        existingTotalObt += val;
-        hasAnyExisting = true;
-        return val;
+      if (found) {
+        if (isMarkLeave(found)) {
+          studentMaxTotal -= Number(paper.totalMarks) || 0;
+          return 'Leave';
+        }
+        if (isMarkAbsent(found)) {
+          hasAnyExisting = true;
+          return 'AB';
+        }
+        if (found.obtainedMarks !== null && !isNaN(Number(found.obtainedMarks))) {
+          const val = Number(found.obtainedMarks);
+          existingTotalObt += val;
+          hasAnyExisting = true;
+          return val;
+        }
       }
       return '';
     });
 
-    const effectiveStudentTotal = studentMaxTotal > 0 ? studentMaxTotal : fullPapersGrandTotal;
+    const effectiveStudentTotal = Math.max(0, studentMaxTotal);
     const subjRange =
       papers.length > 0 ? `${firstSubjCol}${excelRow}:${lastSubjCol}${excelRow}` : '';
     const existingPct =
@@ -284,8 +380,22 @@ function buildSectionMarksSheet(
       papers.length > 0
         ? {
             t: hasAnyExisting ? 'n' : 's',
-            f: `IF(COUNT(${subjRange})>0,SUM(${subjRange}),"")`,
+            f: `IF(COUNT(${subjRange})+COUNTIF(${subjRange},"a*")>0,SUM(${subjRange}),"")`,
             v: hasAnyExisting ? existingTotalObt : '',
+          }
+        : 0;
+
+    const maxSumTerms = papers.map((paper, pIdx) => {
+      const colRef = `${colIndexToLetter(firstSubjColIdx + pIdx)}${excelRow}`;
+      const maxVal = Number(paper.totalMarks) || 0;
+      return `IF(OR(LOWER(TRIM(${colRef}))="n/a",LOWER(TRIM(${colRef}))="l",LOWER(TRIM(${colRef}))="lv",LOWER(TRIM(${colRef}))="lev",LEFT(LOWER(TRIM(${colRef})),4)="leav",LOWER(TRIM(${colRef}))="exempt"),0,${maxVal})`;
+    });
+    const examMaxCell =
+      papers.length > 0
+        ? {
+            t: 'n',
+            f: maxSumTerms.join('+'),
+            v: effectiveStudentTotal || fullPapersGrandTotal,
           }
         : 0;
 
@@ -321,7 +431,7 @@ function buildSectionMarksSheet(
       exam.name,
       ...subjectCells,
       totalObtCell,
-      effectiveStudentTotal,
+      examMaxCell,
       pctCell,
       gradeCell,
       resultCell,
@@ -702,32 +812,13 @@ function normalizeSubjectHeader(val: any): string {
     .toLowerCase();
 }
 
-function parseNumericMarksCell(raw: any): { value: number | null; rawText: string; invalid: boolean } {
-  if (raw === undefined || raw === null) {
-    return { value: null, rawText: '', invalid: false };
-  }
-  if (typeof raw === 'number') {
-    if (isNaN(raw)) return { value: null, rawText: '', invalid: true };
-    return { value: Math.round(raw * 100) / 100, rawText: String(raw), invalid: false };
-  }
-  const text = String(raw).trim();
-  if (
-    text === '' ||
-    text === '-' ||
-    text.toLowerCase() === 'n/a' ||
-    text.toLowerCase() === 'ab' ||
-    text.toLowerCase() === 'absent'
-  ) {
-    return { value: null, rawText: text, invalid: false };
-  }
-  // Support "42/50" or "42/50 (84%)" format gracefully
-  const slashMatch = text.match(/^(-?\d+(?:\.\d+)?)\s*\//);
-  const candidate = slashMatch ? slashMatch[1] : text;
-  const num = Number(candidate);
-  if (isNaN(num) || candidate === '') {
-    return { value: null, rawText: text, invalid: true };
-  }
-  return { value: Math.round(num * 100) / 100, rawText: text, invalid: false };
+function parseNumericMarksCell(raw: any): {
+  value: number | null;
+  status: 'Present' | 'Absent' | 'Leave' | 'Blank';
+  rawText: string;
+  invalid: boolean;
+} {
+  return classifyMarkInput(raw);
 }
 
 function normalizeSectionCode(val: any): string {
@@ -1056,7 +1147,7 @@ export async function parseExamMarksExcelFile(
         const parsedVal = parseNumericMarksCell(row[colIdx]);
         let cellError: string | undefined;
 
-        if (!enrolled && parsedVal.value === null && !parsedVal.invalid) {
+        if (!enrolled && parsedVal.status === 'Blank' && !parsedVal.invalid) {
           cells[paper.subjectName] = {
             subjectName: paper.subjectName,
             totalMarks: paper.totalMarks,
@@ -1071,13 +1162,55 @@ export async function parseExamMarksExcelFile(
         }
 
         if (parsedVal.invalid) {
-          cellError = `${paper.subjectName}: "${parsedVal.rawText}" is not a valid number`;
+          cellError = `${paper.subjectName}: "${parsedVal.rawText}" is not valid (use marks, AB/Absent, or L/Leave)`;
           errors.push(cellError);
-        } else if (parsedVal.value !== null) {
+        } else if (parsedVal.status === 'Present' && parsedVal.value !== null) {
           if (parsedVal.value < 0 || parsedVal.value > paper.totalMarks) {
             cellError = `${paper.subjectName}: ${parsedVal.value} exceeds Max Marks (${paper.totalMarks})`;
             errors.push(cellError);
           }
+        }
+
+        if (parsedVal.status === 'Leave' && !cellError) {
+          cells[paper.subjectName] = {
+            subjectName: paper.subjectName,
+            totalMarks: paper.totalMarks,
+            obtainedMarks: null,
+            rawInput: parsedVal.rawText,
+            percentage: null,
+            grade: 'Leave',
+            attendanceStatus: 'Leave',
+            allowed,
+            notEnrolled: !enrolled,
+          };
+          if (allowed) {
+            enteredSubjectsCount++;
+          } else {
+            warnings.push(`${paper.subjectName} skipped (not assigned to your account)`);
+          }
+          return;
+        }
+
+        if (parsedVal.status === 'Absent' && !cellError) {
+          cells[paper.subjectName] = {
+            subjectName: paper.subjectName,
+            totalMarks: paper.totalMarks,
+            obtainedMarks: 0,
+            rawInput: parsedVal.rawText,
+            percentage: 0,
+            grade: 'Absent',
+            attendanceStatus: 'Absent',
+            allowed,
+            notEnrolled: !enrolled,
+          };
+          if (allowed) {
+            totalObtained += 0;
+            totalMaxEntered += paper.totalMarks;
+            enteredSubjectsCount++;
+          } else {
+            warnings.push(`${paper.subjectName} skipped (not assigned to your account)`);
+          }
+          return;
         }
 
         const pct =
@@ -1093,6 +1226,7 @@ export async function parseExamMarksExcelFile(
           rawInput: parsedVal.rawText,
           percentage: pct,
           grade: gradeInfo.grade,
+          attendanceStatus: parsedVal.status === 'Present' ? 'Present' : undefined,
           allowed,
           notEnrolled: !enrolled,
           error: cellError,
@@ -1112,13 +1246,20 @@ export async function parseExamMarksExcelFile(
       const overallPct =
         totalMaxEntered > 0 ? calculateExactPercentage(totalObtained, totalMaxEntered) : null;
       const overallInfo = calculateExamGradeInfo(overallPct, passingPct);
+      const hasOnlyLeave =
+        overallPct === null &&
+        Object.values(cells).some((c) => c.attendanceStatus === 'Leave');
       const isValid = errors.length === 0 && Boolean(matchedStudent);
 
       if (isValid && matchedStudent) {
         studentPapers.forEach((paper) => {
           const cell = cells[paper.subjectName];
-          if (!cell || !cell.allowed || cell.obtainedMarks === null) return;
-          const isLow = cell.percentage !== null && cell.percentage < passingPct;
+          if (!cell || !cell.allowed) return;
+          if (cell.attendanceStatus !== 'Leave' && cell.obtainedMarks === null) return;
+
+          const isLeave = cell.attendanceStatus === 'Leave';
+          const isAbsent = cell.attendanceStatus === 'Absent';
+          const isLow = !isLeave && cell.percentage !== null && cell.percentage < passingPct;
           recordsToSave.push({
             examinationId: studentExam.id,
             studentId: matchedStudent.id,
@@ -1128,10 +1269,15 @@ export async function parseExamMarksExcelFile(
             sectionId: matchedStudent.sectionId,
             subjectName: paper.subjectName,
             totalMarks: paper.totalMarks,
-            obtainedMarks: cell.obtainedMarks,
-            percentage: cell.percentage,
-            grade: cell.grade,
-            remarks: isLow
+            obtainedMarks: isLeave ? null : cell.obtainedMarks,
+            percentage: isLeave ? null : cell.percentage,
+            grade: isLeave ? 'Leave' : isAbsent ? 'Absent' : cell.grade,
+            attendanceStatus: cell.attendanceStatus || 'Present',
+            remarks: isLeave
+              ? 'On Leave (Excluded from total & percentage).'
+              : isAbsent
+              ? 'Absent in paper (Counted as 0 in total & percentage).'
+              : isLow
               ? `Obtained below ${passingPct}%. Needs academic support.`
               : 'Satisfactory result.',
             teacherId: currentUser?.id || 'staff',
@@ -1142,7 +1288,10 @@ export async function parseExamMarksExcelFile(
       }
 
       const studentEnrolledMax = matchedStudent
-        ? getStudentEnrolledPapers(studentExam, matchedStudent).reduce((s, p) => s + p.totalMarks, 0)
+        ? getStudentEnrolledPapers(studentExam, matchedStudent).reduce((s, p) => {
+            if (cells[p.subjectName]?.attendanceStatus === 'Leave') return s;
+            return s + p.totalMarks;
+          }, 0)
         : studentExamGrandTotal;
 
       parsedRows.push({
@@ -1159,9 +1308,9 @@ export async function parseExamMarksExcelFile(
         cells,
         totalObtained: Math.round(totalObtained * 100) / 100,
         totalMaxEntered,
-        examGrandTotal: studentEnrolledMax || studentExamGrandTotal,
+        examGrandTotal: studentEnrolledMax,
         overallPct,
-        overallGrade: overallInfo.grade,
+        overallGrade: hasOnlyLeave ? 'Leave' : overallInfo.grade,
         overallResult: overallInfo.result,
         enteredSubjectsCount,
         errors,

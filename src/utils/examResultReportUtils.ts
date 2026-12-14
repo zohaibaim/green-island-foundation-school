@@ -5,6 +5,8 @@ import {
   calculateExactPercentage,
   calculateExamGradeInfo,
   getStudentEnrolledPapers,
+  isMarkAbsent,
+  isMarkLeave,
   isStudentEnrolledInPaper,
   truncateTo2Decimals,
 } from './examExcelUtils';
@@ -21,6 +23,7 @@ export interface ConsolidatedStudentResult {
       grade: string;
       isLow: boolean;
       notEnrolled?: boolean;
+      attendanceStatus?: 'Present' | 'Absent' | 'Leave';
     }
   >;
   totalObtained: number;
@@ -28,7 +31,7 @@ export interface ConsolidatedStudentResult {
   examGrandTotal: number;
   percentage: number | null;
   grade: string;
-  result: 'PASS' | 'FAIL' | 'PENDING';
+  result: 'PASS' | 'FAIL' | 'PENDING' | 'LEAVE';
   hasAnyMark: boolean;
 }
 
@@ -39,7 +42,8 @@ export interface SubjectWiseStudentResult {
   percentage: number | null;
   grade: string;
   isLow: boolean;
-  result: 'PASS' | 'FAIL' | 'PENDING';
+  attendanceStatus?: 'Present' | 'Absent' | 'Leave';
+  result: 'PASS' | 'FAIL' | 'PENDING' | 'LEAVE';
   remarks: string;
   teacherName: string;
 }
@@ -78,6 +82,12 @@ export function computeConsolidatedClassResult(
     exam.totalExamMarks ?? papers.reduce((s, p) => s + (Number(p.totalMarks) || 0), 0);
 
   const sorted = sortStudentsByRollNo(students);
+  const examMarksMap = new Map<string, StudentMarkRecord>();
+  allMarks.forEach((m) => {
+    if (m.examinationId === exam.id) {
+      examMarksMap.set(`${m.studentId}|${m.subjectName.toLowerCase()}`, m);
+    }
+  });
 
   const rawRows: ConsolidatedStudentResult[] = sorted.map((std) => {
     const subjectMarks: ConsolidatedStudentResult['subjectMarks'] = {};
@@ -102,13 +112,34 @@ export function computeConsolidatedClassResult(
 
       studentGrandTotal += Number(paper.totalMarks) || 0;
 
-      const mark = allMarks.find(
-        (m) =>
-          m.examinationId === exam.id &&
-          m.studentId === std.id &&
-          m.subjectName.toLowerCase() === paper.subjectName.toLowerCase()
-      );
-      if (mark && mark.obtainedMarks !== null && !isNaN(Number(mark.obtainedMarks))) {
+      const mark = examMarksMap.get(`${std.id}|${paper.subjectName.toLowerCase()}`);
+      if (mark && isMarkLeave(mark)) {
+        // Leave: exclude BOTH obtainedMarks and totalMarks from overall total & percentage
+        studentGrandTotal -= Number(paper.totalMarks) || 0;
+        subjectMarks[paper.subjectName] = {
+          obtainedMarks: null,
+          totalMarks: paper.totalMarks,
+          percentage: null,
+          grade: 'Leave',
+          isLow: false,
+          notEnrolled: false,
+          attendanceStatus: 'Leave',
+        };
+      } else if (mark && isMarkAbsent(mark)) {
+        // Absent: count as 0 obtained AND include paper totalMarks in percentage denominator
+        subjectMarks[paper.subjectName] = {
+          obtainedMarks: 0,
+          totalMarks: paper.totalMarks,
+          percentage: 0,
+          grade: 'Absent',
+          isLow: true,
+          notEnrolled: false,
+          attendanceStatus: 'Absent',
+        };
+        totalObtained += 0;
+        totalMaxEntered += paper.totalMarks;
+        hasAnyMark = true;
+      } else if (mark && mark.obtainedMarks !== null && !isNaN(Number(mark.obtainedMarks))) {
         const obt = Number(mark.obtainedMarks);
         const pct = calculateExactPercentage(obt, paper.totalMarks);
         const info = calculateExamGradeInfo(pct, passingPct);
@@ -119,6 +150,7 @@ export function computeConsolidatedClassResult(
           grade: info.grade,
           isLow: info.isLow,
           notEnrolled: false,
+          attendanceStatus: 'Present',
         };
         totalObtained += obt;
         totalMaxEntered += paper.totalMarks;
@@ -138,6 +170,8 @@ export function computeConsolidatedClassResult(
     const percentage =
       hasAnyMark && totalMaxEntered > 0 ? calculateExactPercentage(totalObtained, totalMaxEntered) : null;
     const info = calculateExamGradeInfo(percentage, passingPct);
+    const onlyLeaveRecorded =
+      !hasAnyMark && Object.values(subjectMarks).some((sm) => sm.attendanceStatus === 'Leave');
 
     return {
       student: std,
@@ -145,10 +179,10 @@ export function computeConsolidatedClassResult(
       subjectMarks,
       totalObtained: Math.round(totalObtained * 100) / 100,
       totalMaxEntered,
-      examGrandTotal: studentGrandTotal || examGrandTotal,
+      examGrandTotal: Math.max(0, studentGrandTotal) || (onlyLeaveRecorded ? 0 : examGrandTotal),
       percentage,
-      grade: info.grade,
-      result: info.result,
+      grade: onlyLeaveRecorded ? 'Leave' : info.grade,
+      result: onlyLeaveRecorded ? 'LEAVE' : info.result,
       hasAnyMark,
     };
   });
@@ -216,14 +250,48 @@ export function computeSubjectWiseResult(
     isStudentEnrolledInPaper(exam, std, subjectName)
   );
   const sorted = sortStudentsByRollNo(enrolledStudents);
+  const subjectKey = subjectName.toLowerCase();
+  const markByStudentId = new Map<string, StudentMarkRecord>();
+  allMarks.forEach((m) => {
+    if (m.examinationId === exam.id && m.subjectName.toLowerCase() === subjectKey) {
+      markByStudentId.set(m.studentId, m);
+    }
+  });
 
   const rows: SubjectWiseStudentResult[] = sorted.map((std) => {
-    const mark = allMarks.find(
-      (m) =>
-        m.examinationId === exam.id &&
-        m.studentId === std.id &&
-        m.subjectName.toLowerCase() === subjectName.toLowerCase()
-    );
+    const mark = markByStudentId.get(std.id);
+
+    if (mark && isMarkLeave(mark)) {
+      const total = Number(mark.totalMarks) || maxMarks || 100;
+      return {
+        student: std,
+        obtainedMarks: null,
+        maxMarks: total,
+        percentage: null,
+        grade: 'Leave',
+        isLow: false,
+        attendanceStatus: 'Leave',
+        result: 'LEAVE',
+        remarks: mark.remarks || 'On Leave',
+        teacherName: mark.teacherName || '-',
+      };
+    }
+
+    if (mark && isMarkAbsent(mark)) {
+      const total = Number(mark.totalMarks) || maxMarks || 100;
+      return {
+        student: std,
+        obtainedMarks: 0,
+        maxMarks: total,
+        percentage: 0,
+        grade: 'Absent',
+        isLow: true,
+        attendanceStatus: 'Absent',
+        result: 'FAIL',
+        remarks: mark.remarks || 'Absent in examination',
+        teacherName: mark.teacherName || '-',
+      };
+    }
 
     if (mark && mark.obtainedMarks !== null && !isNaN(Number(mark.obtainedMarks))) {
       const obt = Number(mark.obtainedMarks);
@@ -237,6 +305,7 @@ export function computeSubjectWiseResult(
         percentage: pct,
         grade: info.grade,
         isLow: info.isLow,
+        attendanceStatus: 'Present',
         result: info.result,
         remarks: mark.remarks || '',
         teacherName: mark.teacherName || '-',
@@ -383,6 +452,8 @@ export function generateClassOrSectionResultPDF(
     ...papers.map((p) => {
       const m = r.subjectMarks[p.subjectName];
       if (m?.notEnrolled) return 'N/A';
+      if (m?.attendanceStatus === 'Leave') return 'Leave';
+      if (m?.attendanceStatus === 'Absent') return 'AB (0)*';
       if (m && m.obtainedMarks !== null) {
         const isBelow = m.isLow || (m.percentage !== null && m.percentage < highlightThresh);
         return isBelow ? `${m.obtainedMarks}*` : `${m.obtainedMarks}`;
@@ -431,7 +502,15 @@ export function generateClassOrSectionResultPDF(
         if (m?.notEnrolled) {
           data.cell.styles.fillColor = [241, 245, 249];
           data.cell.styles.textColor = [148, 163, 184];
-        } else if (m && m.obtainedMarks !== null && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh))) {
+        } else if (m?.attendanceStatus === 'Leave') {
+          data.cell.styles.fillColor = [254, 243, 199];
+          data.cell.styles.textColor = [146, 64, 14];
+          data.cell.styles.fontStyle = 'bold';
+        } else if (
+          m &&
+          (m.attendanceStatus === 'Absent' ||
+            (m.obtainedMarks !== null && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh))))
+        ) {
           data.cell.styles.fillColor = [254, 215, 215];
           data.cell.styles.textColor = [153, 27, 27];
           data.cell.styles.fontStyle = 'bold';
@@ -486,9 +565,15 @@ export function generateSubjectWiseResultPDF(
     r.student.name,
     r.student.sectionId,
     r.student.fatherName,
-    r.obtainedMarks !== null ? String(r.obtainedMarks) : '-',
+    r.attendanceStatus === 'Leave'
+      ? 'Leave'
+      : r.attendanceStatus === 'Absent'
+      ? 'AB (0)'
+      : r.obtainedMarks !== null
+      ? String(r.obtainedMarks)
+      : '-',
     String(r.maxMarks),
-    r.percentage !== null ? `${r.percentage}%` : '-',
+    r.attendanceStatus === 'Leave' ? 'Excluded' : r.percentage !== null ? `${r.percentage}%` : '-',
     r.grade,
     r.result,
   ]);
@@ -577,17 +662,33 @@ export function generateStudentResultCardPDF(
   const head = [['#', 'Subject', 'Max Marks', 'Pass Marks', 'Obtained', 'Percentage', 'Grade', 'Status']];
   const body = papers.map((p, idx) => {
     const m = row.subjectMarks[p.subjectName];
-    const hasMark = m && m.obtainedMarks !== null;
+    const isLeave = m?.attendanceStatus === 'Leave';
+    const isAbsent = m?.attendanceStatus === 'Absent';
+    const hasMark = !isLeave && m && m.obtainedMarks !== null;
     const isBelow = hasMark && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
     return [
       idx + 1,
-      isBelow ? `${p.subjectName} (<${highlightThresh}%)` : p.subjectName,
-      p.totalMarks,
-      p.passMarks,
-      hasMark ? String(m.obtainedMarks) : '-',
-      hasMark && m.percentage !== null ? `${m.percentage}%` : '-',
-      hasMark ? m.grade : 'N/A',
-      hasMark ? (m.isLow ? 'FAIL' : isBelow ? `BELOW ${highlightThresh}%` : 'PASS') : 'PENDING',
+      isLeave
+        ? `${p.subjectName} (Leave)`
+        : isAbsent
+        ? `${p.subjectName} (Absent)`
+        : isBelow
+        ? `${p.subjectName} (<${highlightThresh}%)`
+        : p.subjectName,
+      isLeave ? `${p.totalMarks} (Excl)` : p.totalMarks,
+      isLeave ? '-' : p.passMarks,
+      isLeave ? 'Leave' : isAbsent ? 'AB (0)' : hasMark ? String(m.obtainedMarks) : '-',
+      isLeave ? '-' : hasMark && m.percentage !== null ? `${m.percentage}%` : '-',
+      isLeave ? 'Leave' : hasMark ? m.grade : 'N/A',
+      isLeave
+        ? 'LEAVE'
+        : hasMark
+        ? m.isLow
+          ? 'FAIL'
+          : isBelow
+          ? `BELOW ${highlightThresh}%`
+          : 'PASS'
+        : 'PENDING',
     ];
   });
 
@@ -614,6 +715,11 @@ export function generateStudentResultCardPDF(
       const p = papers[data.row.index];
       if (!p) return;
       const m = row.subjectMarks[p.subjectName];
+      if (m?.attendanceStatus === 'Leave') {
+        data.cell.styles.fillColor = [254, 243, 199];
+        data.cell.styles.textColor = [146, 64, 14];
+        return;
+      }
       const hasMark = m && m.obtainedMarks !== null;
       const isBelow = hasMark && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
       if (isBelow) {

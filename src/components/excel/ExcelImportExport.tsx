@@ -1377,6 +1377,20 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                                   <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 text-[10px]">
                                     N/A
                                   </span>
+                                ) : cell?.attendanceStatus === 'Leave' ? (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold"
+                                    title="On Leave (Excluded from obtained & total marks)"
+                                  >
+                                    Leave
+                                  </span>
+                                ) : cell?.attendanceStatus === 'Absent' ? (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-extrabold"
+                                    title={`Absent (0/${cell.totalMarks} counted in total)`}
+                                  >
+                                    AB (0/{cell.totalMarks})
+                                  </span>
                                 ) : cell?.obtainedMarks !== null && cell?.obtainedMarks !== undefined ? (
                                   <span className="font-bold text-slate-800">
                                     {cell.obtainedMarks}/{cell.totalMarks}
@@ -1388,10 +1402,18 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                             );
                           })}
                           <td className="py-2 px-2 text-center font-mono font-bold text-slate-900">
-                            {row.totalMaxEntered > 0 ? `${row.totalObtained}/${row.totalMaxEntered}` : '-'}
+                            {row.totalMaxEntered > 0
+                              ? `${row.totalObtained}/${row.totalMaxEntered}`
+                              : row.overallGrade === 'Leave'
+                              ? 'Leave'
+                              : '-'}
                           </td>
                           <td className="py-2 px-2 text-center font-mono font-bold">
-                            {row.overallPct !== null ? `${row.overallPct}%` : '-'}
+                            {row.overallPct !== null
+                              ? `${row.overallPct}%`
+                              : row.overallGrade === 'Leave'
+                              ? 'Leave'
+                              : '-'}
                           </td>
                           <td className="py-2 px-2 text-center font-bold">{row.overallGrade}</td>
                           <td className="py-2 px-2.5">

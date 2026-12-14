@@ -38,11 +38,11 @@ function AppContent() {
     }
   }, [isAuthenticated, currentUser, targetTabAfterLogin]);
 
-  // Compute total active alerts
+  // Compute total active alerts (recomputed only when data changes, not on tab switches)
   const activeAlertsCount = useMemo(() => {
     const list = StorageService.getStudentsRequiringParentContact();
     return list.length;
-  }, [dataVersion, activeTab]);
+  }, [dataVersion]);
 
   const isTabAllowedForRole = (tab: string): boolean => {
     if (currentRole === 'admin') return true;

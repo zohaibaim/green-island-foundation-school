@@ -41,6 +41,9 @@ import {
   getStudentExamGroupLabel,
   calculateExactPercentage,
   getMarkExactPercentage,
+  classifyMarkInput,
+  isMarkAbsent,
+  isMarkLeave,
 } from '../../utils/examExcelUtils';
 import { StudentSubjectGroupsPanel } from './StudentSubjectGroupsPanel';
 import {
@@ -64,14 +67,14 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   onSelectStudent,
 }) => {
   const { currentUser, currentRole, canCreateExams, canEnterMarksForSubject } = useAuth();
-  const classes = StorageService.getClasses();
-  const subjects = StorageService.getSubjects();
-  const settings = StorageService.getSettings();
+  const [cloudExamTick, setCloudExamTick] = useState(0);
+  const classes = useMemo(() => StorageService.getClasses(), [cloudExamTick]);
+  const subjects = useMemo(() => StorageService.getSubjects(), [cloudExamTick]);
+  const settings = useMemo(() => StorageService.getSettings(), [cloudExamTick]);
 
   const [allStudents, setAllStudents] = useState<Student[]>(() => StorageService.getStudents());
   const [allExams, setAllExams] = useState<Examination[]>(() => StorageService.getExaminations());
   const [allMarks, setAllMarks] = useState<StudentMarkRecord[]>(() => StorageService.getMarks());
-  const [cloudExamTick, setCloudExamTick] = useState(0);
   const isDirtyRef = React.useRef(false);
 
   useEffect(() => {
@@ -308,7 +311,17 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
           m.subjectName === selectedSubject
       );
 
-      if (existing && existing.obtainedMarks !== null) {
+      if (existing && isMarkLeave(existing)) {
+        newMap[std.id] = {
+          obtained: 'Leave',
+          remarks: existing.remarks || '',
+        };
+      } else if (existing && isMarkAbsent(existing)) {
+        newMap[std.id] = {
+          obtained: 'AB',
+          remarks: existing.remarks || '',
+        };
+      } else if (existing && existing.obtainedMarks !== null) {
         newMap[std.id] = {
           obtained: String(existing.obtainedMarks),
           remarks: existing.remarks || '',
@@ -348,16 +361,67 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         continue;
       }
       const entry = marksMap[std.id];
-      const rawVal = entry?.obtained?.trim();
-      const numVal = rawVal !== undefined && rawVal !== '' ? parseFloat(rawVal) : null;
+      const classified = classifyMarkInput(entry?.obtained);
 
-      if (numVal !== null && (isNaN(numVal) || numVal < 0 || numVal > totalMax)) {
+      if (classified.invalid) {
+        setActionErrorMsg(
+          `Invalid entry for ${std.name} (Roll #${std.rollNo}): Enter marks between 0 and ${totalMax}, or type "AB" (Absent) / "Leave".`
+        );
+        return;
+      }
+
+      if (classified.status === 'Present' && classified.value !== null && (classified.value < 0 || classified.value > totalMax)) {
         setActionErrorMsg(
           `Invalid marks for ${std.name} (Roll #${std.rollNo}): Must be between 0 and ${totalMax}.`
         );
         return;
       }
 
+      if (classified.status === 'Leave') {
+        recordsToSave.push({
+          examinationId: currentExam.id,
+          studentId: std.id,
+          studentName: std.name,
+          rollNo: std.rollNo,
+          classId: selectedClassId,
+          sectionId: selectedSectionId,
+          subjectName: selectedSubject,
+          totalMarks: totalMax,
+          obtainedMarks: null,
+          percentage: null,
+          grade: 'Leave',
+          attendanceStatus: 'Leave',
+          remarks: entry?.remarks || 'On Leave (Excluded from total & percentage).',
+          teacherId: currentUser?.id || 'staff',
+          teacherName: currentUser?.name || 'Authorized Staff',
+          date: new Date().toISOString().split('T')[0],
+        });
+        continue;
+      }
+
+      if (classified.status === 'Absent') {
+        recordsToSave.push({
+          examinationId: currentExam.id,
+          studentId: std.id,
+          studentName: std.name,
+          rollNo: std.rollNo,
+          classId: selectedClassId,
+          sectionId: selectedSectionId,
+          subjectName: selectedSubject,
+          totalMarks: totalMax,
+          obtainedMarks: 0,
+          percentage: 0,
+          grade: 'Absent',
+          attendanceStatus: 'Absent',
+          remarks: entry?.remarks || 'Absent in paper (Counted as 0 in total).',
+          teacherId: currentUser?.id || 'staff',
+          teacherName: currentUser?.name || 'Authorized Staff',
+          date: new Date().toISOString().split('T')[0],
+        });
+        continue;
+      }
+
+      const numVal = classified.status === 'Present' ? classified.value : null;
       const pct = numVal !== null ? calculateExactPercentage(numVal, totalMax) : null;
       const { grade, isLow } = calculateGrade(pct, passingPct);
 
@@ -373,9 +437,14 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         obtainedMarks: numVal,
         percentage: pct,
         grade,
+        attendanceStatus: numVal !== null ? 'Present' : undefined,
         remarks:
           entry?.remarks ||
-          (isLow ? `Obtained below ${passingPct}%. Needs academic support.` : 'Satisfactory result.'),
+          (numVal !== null
+            ? isLow
+              ? `Obtained below ${passingPct}%. Needs academic support.`
+              : 'Satisfactory result.'
+            : ''),
         teacherId: currentUser?.id || 'staff',
         teacherName: currentUser?.name || 'Authorized Staff',
         date: new Date().toISOString().split('T')[0],
@@ -406,20 +475,29 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
       let studentTotalObtained = 0;
       let studentTotalMax = 0;
       let studentEnrolledMax = 0;
+      let hasAnyLeave = false;
 
       examSubjectsList.forEach((paper) => {
         if (!isStudentEnrolledInPaper(currentExam, std, paper.subjectName)) {
           row[paper.subjectName] = 'N/A';
           return;
         }
-        studentEnrolledMax += paper.totalMarks;
         const mark = allMarks.find(
           (m) =>
             m.examinationId === currentExam.id &&
             m.studentId === std.id &&
             m.subjectName === paper.subjectName
         );
-        if (mark && mark.obtainedMarks !== null) {
+        if (isMarkLeave(mark)) {
+          hasAnyLeave = true;
+          row[paper.subjectName] = 'Leave (Excluded)';
+          return;
+        }
+        studentEnrolledMax += paper.totalMarks;
+        if (isMarkAbsent(mark)) {
+          row[paper.subjectName] = `AB (0/${paper.totalMarks})`;
+          studentTotalMax += paper.totalMarks;
+        } else if (mark && mark.obtainedMarks !== null) {
           const markPct = getMarkExactPercentage(mark);
           row[paper.subjectName] = `${mark.obtainedMarks}/${paper.totalMarks} (${markPct !== null ? `${markPct}%` : '-'})`;
           studentTotalObtained += mark.obtainedMarks;
@@ -432,13 +510,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
       const examMaxMarks =
         studentEnrolledMax > 0
           ? studentEnrolledMax
+          : hasAnyLeave
+          ? 0
           : currentExam.totalExamMarks || examSubjectsList.reduce((sum, p) => sum + p.totalMarks, 0);
       const overallPct = studentTotalMax > 0 ? calculateExactPercentage(studentTotalObtained, studentTotalMax) : null;
-      row['Obtained Total'] = studentTotalObtained;
+      row['Obtained Total'] = studentTotalMax > 0 ? studentTotalObtained : hasAnyLeave ? 'Leave' : 0;
       row['Exam Total Marks'] = examMaxMarks;
-      row['Overall %'] = overallPct !== null ? `${overallPct}%` : 'N/A';
-      row['Result'] = overallPct !== null ? (overallPct >= passingPct ? 'PASS' : 'FAIL') : 'N/A';
-      row['Overall Grade'] = calculateGrade(overallPct, passingPct).grade;
+      row['Overall %'] = overallPct !== null ? `${overallPct}%` : hasAnyLeave ? 'Leave' : 'N/A';
+      row['Result'] = overallPct !== null ? (overallPct >= passingPct ? 'PASS' : 'FAIL') : hasAnyLeave ? 'LEAVE' : 'N/A';
+      row['Overall Grade'] = overallPct !== null ? calculateGrade(overallPct, passingPct).grade : hasAnyLeave ? 'Leave' : 'N/A';
 
       return row;
     });
@@ -1512,14 +1592,29 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                     const enrolledInPaper = isStudentEnrolledInPaper(currentExam, std, selectedSubject);
                     const groupLabel = getStudentExamGroupLabel(currentExam, std);
                     const entry = marksMap[std.id] || { obtained: '', remarks: '' };
-                    const rawVal = entry.obtained.trim();
-                    const numVal = rawVal !== '' ? parseFloat(rawVal) : null;
+                    const classified = classifyMarkInput(entry.obtained);
                     const maxVal = Number(paperTotalMarks) || 100;
+                    const isLeave = enrolledInPaper && classified.status === 'Leave';
+                    const isAbsent = enrolledInPaper && classified.status === 'Absent';
+                    const isOutOfRange =
+                      enrolledInPaper &&
+                      classified.status === 'Present' &&
+                      classified.value !== null &&
+                      (classified.value < 0 || classified.value > maxVal);
                     const pct =
-                      enrolledInPaper && numVal !== null && !isNaN(numVal)
-                        ? calculateExactPercentage(numVal, maxVal)
+                      !enrolledInPaper || isLeave
+                        ? null
+                        : isAbsent
+                        ? 0
+                        : classified.status === 'Present' && classified.value !== null && !isOutOfRange
+                        ? calculateExactPercentage(classified.value, maxVal)
                         : null;
-                    const { grade, color, isLow } = calculateGrade(pct, passingPct);
+                    const gradeInfo = isLeave
+                      ? { grade: 'Leave', color: 'bg-amber-100 text-amber-800 font-bold', isLow: false }
+                      : isAbsent
+                      ? { grade: 'Absent', color: 'bg-rose-600 text-white font-extrabold', isLow: true }
+                      : calculateGrade(pct, passingPct);
+                    const { grade, color, isLow } = gradeInfo;
 
                     return (
                       <tr
@@ -1542,38 +1637,82 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
 
                         {/* Max Marks */}
                         <td className="py-3 px-3 text-center font-mono font-semibold text-slate-500">
-                          {enrolledInPaper ? maxVal : '-'}
+                          {enrolledInPaper ? (isLeave ? <span className="text-amber-700 line-through">{maxVal}</span> : maxVal) : '-'}
                         </td>
 
-                        {/* Obtained Marks Input */}
+                        {/* Obtained Marks Input (Marks / AB / Leave) */}
                         <td className="py-3 px-3 text-center">
                           {!enrolledInPaper ? (
                             <span className="inline-block px-2 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 font-bold text-[10px]">
                               N/A — Other Group
                             </span>
                           ) : (
-                            <input
-                              type="number"
-                              disabled={!canEditSelectedMarks}
-                              step="0.5"
-                              min="0"
-                              max={maxVal}
-                              placeholder="Marks"
-                              value={entry.obtained}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                isDirtyRef.current = true;
-                                setMarksMap((prev) => ({
-                                  ...prev,
-                                  [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), obtained: val },
-                                }));
-                              }}
-                              className={`p-1.5 px-2.5 border rounded-lg text-xs font-mono font-bold text-center w-24 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed ${
-                                isLow
-                                  ? 'border-rose-400 bg-rose-50 text-rose-900 ring-1 ring-rose-300'
-                                  : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-500'
-                              }`}
-                            />
+                            <div className="inline-flex flex-col items-center gap-1">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                disabled={!canEditSelectedMarks}
+                                placeholder="Marks / AB / L"
+                                value={entry.obtained}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  isDirtyRef.current = true;
+                                  setMarksMap((prev) => ({
+                                    ...prev,
+                                    [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), obtained: val },
+                                  }));
+                                }}
+                                className={`p-1.5 px-2.5 border rounded-lg text-xs font-mono font-bold text-center w-28 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed ${
+                                  classified.invalid || isOutOfRange
+                                    ? 'border-rose-600 bg-rose-100 text-rose-900 ring-1 ring-rose-500'
+                                    : isLeave
+                                    ? 'border-amber-400 bg-amber-50 text-amber-900 ring-1 ring-amber-300'
+                                    : isLow
+                                    ? 'border-rose-400 bg-rose-50 text-rose-900 ring-1 ring-rose-300'
+                                    : 'border-slate-300 bg-white text-slate-900 focus:border-emerald-500'
+                                }`}
+                              />
+                              {canEditSelectedMarks && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      isDirtyRef.current = true;
+                                      setMarksMap((prev) => ({
+                                        ...prev,
+                                        [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), obtained: isAbsent ? '' : 'AB' },
+                                      }));
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                                      isAbsent
+                                        ? 'bg-rose-600 text-white border-rose-700'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-rose-50 hover:text-rose-700'
+                                    }`}
+                                    title="Mark Absent (counts 0 in total marks)"
+                                  >
+                                    AB
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      isDirtyRef.current = true;
+                                      setMarksMap((prev) => ({
+                                        ...prev,
+                                        [std.id]: { ...(prev[std.id] || { obtained: '', remarks: '' }), obtained: isLeave ? '' : 'Leave' },
+                                      }));
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                                      isLeave
+                                        ? 'bg-amber-500 text-white border-amber-600'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50 hover:text-amber-700'
+                                    }`}
+                                    title="Mark Leave (excludes obtained & subject total)"
+                                  >
+                                    Leave
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           )}
                         </td>
 
@@ -1581,6 +1720,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                         <td className="py-3 px-3 text-center font-mono font-bold">
                           {!enrolledInPaper ? (
                             <span className="text-slate-400 text-[11px]">N/A</span>
+                          ) : isLeave ? (
+                            <span className="text-amber-700 text-[11px] font-semibold">Excluded</span>
                           ) : pct !== null ? (
                             <span className={pct < passingPct ? 'text-rose-600' : 'text-emerald-700'}>
                               {pct}%
@@ -1601,7 +1742,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                               <span className={`px-2.5 py-0.5 rounded text-xs ${color}`}>
                                 {grade}
                               </span>
-                              {isLow && (
+                              {isAbsent ? (
+                                <span className="text-[10px] text-rose-700 font-extrabold">
+                                  Counted 0/{maxVal}
+                                </span>
+                              ) : isLeave ? (
+                                <span className="text-[10px] text-amber-700 font-semibold">
+                                  Not Counted
+                                </span>
+                              ) : isLow && (
                                 <span className="text-[10px] text-rose-700 font-extrabold flex items-center gap-0.5">
                                   <AlertTriangle className="w-3 h-3 text-rose-600" /> &lt;{passingPct}%
                                 </span>
@@ -1694,6 +1843,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   targetStudents.map((std) => {
                     let totalObtained = 0;
                     let totalMax = 0;
+                    let hasAnyLeave = false;
 
                     return (
                       <tr key={std.id} className="hover:bg-slate-50 transition-colors">
@@ -1717,11 +1867,42 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                               m.subjectName === paper.subjectName
                           );
 
+                          if (isMarkLeave(mark)) {
+                            hasAnyLeave = true;
+                            return (
+                              <td
+                                key={paper.subjectName}
+                                title={`${paper.subjectName}: On Leave (Excluded from obtained & total marks)`}
+                                className="py-3 px-2 text-center font-mono"
+                              >
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                  Leave
+                                </span>
+                              </td>
+                            );
+                          }
+
+                          if (isMarkAbsent(mark)) {
+                            totalMax += paper.totalMarks;
+                            return (
+                              <td
+                                key={paper.subjectName}
+                                title={`${paper.subjectName}: Absent (0/${paper.totalMarks})`}
+                                className="py-3 px-2 text-center font-mono bg-rose-100/90 ring-1 ring-inset ring-rose-300"
+                              >
+                                <span className="px-1.5 py-0.5 rounded bg-rose-200 text-rose-950 text-[11px] font-extrabold">
+                                  AB (0)/{paper.totalMarks}
+                                </span>
+                              </td>
+                            );
+                          }
+
                           if (mark && mark.obtainedMarks !== null) {
                             totalObtained += mark.obtainedMarks;
                             totalMax += paper.totalMarks;
                             const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
-                            const isLow = mark.percentage !== null && mark.percentage < highlightThresh;
+                            const exactPct = getMarkExactPercentage(mark);
+                            const isLow = exactPct !== null && exactPct < highlightThresh;
 
                             return (
                               <td
@@ -1749,7 +1930,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                         })}
 
                         <td className="py-3 px-3 text-center font-mono font-bold text-slate-900">
-                          {totalMax > 0 ? `${totalObtained} / ${totalMax}` : '-'}
+                          {totalMax > 0 ? `${totalObtained} / ${totalMax}` : hasAnyLeave ? 'Leave' : '-'}
                         </td>
 
                         {(() => {
@@ -1768,6 +1949,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                   >
                                     {stdOverallPct}%
                                   </span>
+                                ) : hasAnyLeave ? (
+                                  <span className="text-amber-700 text-[11px]">Leave</span>
                                 ) : (
                                   '-'
                                 )}
@@ -1781,6 +1964,10 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                     }`}
                                   >
                                     {calculateGrade(stdOverallPct, passingPct).grade}
+                                  </span>
+                                ) : hasAnyLeave ? (
+                                  <span className="px-2 py-0.5 rounded text-xs bg-amber-100 text-amber-800 font-bold">
+                                    Leave
                                   </span>
                                 ) : (
                                   '-'
@@ -1985,6 +2172,32 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                       </td>
                                     );
                                   }
+                                  if (m?.attendanceStatus === 'Leave') {
+                                    return (
+                                      <td
+                                        key={paper.subjectName}
+                                        title={`${paper.subjectName}: On Leave (Excluded from total & percentage)`}
+                                        className="py-2.5 px-2 text-center font-mono"
+                                      >
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                          Leave
+                                        </span>
+                                      </td>
+                                    );
+                                  }
+                                  if (m?.attendanceStatus === 'Absent') {
+                                    return (
+                                      <td
+                                        key={paper.subjectName}
+                                        title={`${paper.subjectName}: Absent (0/${m.totalMarks} counted in total)`}
+                                        className="py-2.5 px-2 text-center font-mono bg-rose-100/90 ring-1 ring-inset ring-rose-300"
+                                      >
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-200 text-rose-950 text-[11px] font-extrabold">
+                                          AB (0)*
+                                        </span>
+                                      </td>
+                                    );
+                                  }
                                   if (m && m.obtainedMarks !== null) {
                                     const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
                                     const isBelow = m.isLow || (m.percentage !== null && m.percentage < highlightThresh);
@@ -2015,13 +2228,19 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                   );
                                 })}
                                 <td className="py-2.5 px-2.5 text-center font-mono font-bold text-slate-900">
-                                  {row.hasAnyMark ? `${row.totalObtained}/${row.totalMaxEntered}` : '-'}
+                                  {row.totalMaxEntered > 0
+                                    ? `${row.totalObtained}/${row.totalMaxEntered}`
+                                    : row.result === 'LEAVE'
+                                    ? 'Leave'
+                                    : '-'}
                                 </td>
                                 <td className="py-2.5 px-2 text-center font-mono font-bold">
                                   {row.percentage !== null ? (
                                     <span className={row.percentage < passingPct ? 'text-rose-600' : 'text-emerald-700'}>
                                       {row.percentage}%
                                     </span>
+                                  ) : row.result === 'LEAVE' ? (
+                                    <span className="text-amber-700 text-[11px]">Leave</span>
                                   ) : (
                                     '-'
                                   )}
@@ -2029,7 +2248,9 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                 <td className="py-2.5 px-2 text-center">
                                   <span
                                     className={`px-2 py-0.5 rounded text-[11px] ${
-                                      calculateGrade(row.percentage, passingPct).color
+                                      row.result === 'LEAVE'
+                                        ? 'bg-amber-100 text-amber-800 font-bold'
+                                        : calculateGrade(row.percentage, passingPct).color
                                     }`}
                                   >
                                     {row.grade}
@@ -2042,6 +2263,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                         ? 'bg-emerald-100 text-emerald-800'
                                         : row.result === 'FAIL'
                                         ? 'bg-rose-100 text-rose-800'
+                                        : row.result === 'LEAVE'
+                                        ? 'bg-amber-100 text-amber-800'
                                         : 'bg-slate-100 text-slate-500'
                                     }`}
                                   >
@@ -2098,14 +2321,23 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                             </tr>
                           ) : (
                             subjectWiseResult.rows.map((r) => {
+                              const isLeave = r.attendanceStatus === 'Leave' || r.result === 'LEAVE';
+                              const isAbsent = r.attendanceStatus === 'Absent';
                               const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
                               const isBelow =
+                                !isLeave &&
                                 r.obtainedMarks !== null &&
                                 (r.isLow || (r.percentage !== null && r.percentage < highlightThresh));
                               return (
                                 <tr
                                   key={r.student.id}
-                                  className={isBelow ? 'bg-rose-100/85 text-rose-950' : 'hover:bg-slate-50'}
+                                  className={
+                                    isLeave
+                                      ? 'bg-amber-50/70 text-amber-950'
+                                      : isBelow
+                                      ? 'bg-rose-100/85 text-rose-950'
+                                      : 'hover:bg-slate-50'
+                                  }
                                 >
                                   <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-700">
                                     {r.student.rollNo}
@@ -2117,11 +2349,25 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                   </td>
                                   <td className="py-2.5 px-3 text-slate-600">{r.student.fatherName}</td>
                                   <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
-                                    {r.obtainedMarks !== null ? r.obtainedMarks : '-'}
+                                    {isLeave ? (
+                                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">
+                                        Leave
+                                      </span>
+                                    ) : isAbsent ? (
+                                      <span className="text-rose-800 font-extrabold">AB (0)</span>
+                                    ) : r.obtainedMarks !== null ? (
+                                      r.obtainedMarks
+                                    ) : (
+                                      '-'
+                                    )}
                                   </td>
-                                  <td className="py-2.5 px-3 text-center font-mono text-slate-500">{r.maxMarks}</td>
+                                  <td className="py-2.5 px-3 text-center font-mono text-slate-500">
+                                    {isLeave ? <span className="line-through text-slate-400">{r.maxMarks}</span> : r.maxMarks}
+                                  </td>
                                   <td className="py-2.5 px-3 text-center font-mono font-bold">
-                                    {r.percentage !== null ? (
+                                    {isLeave ? (
+                                      <span className="text-amber-700 text-[11px]">Excluded</span>
+                                    ) : r.percentage !== null ? (
                                       <span
                                         className={
                                           isBelow
@@ -2136,14 +2382,24 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                     )}
                                   </td>
                                   <td className="py-2.5 px-3 text-center">
-                                    <span className={`px-2 py-0.5 rounded text-[11px] ${calculateGrade(r.percentage, passingPct).color}`}>
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[11px] ${
+                                        isLeave
+                                          ? 'bg-amber-100 text-amber-800 font-bold'
+                                          : isAbsent
+                                          ? 'bg-rose-600 text-white font-extrabold'
+                                          : calculateGrade(r.percentage, passingPct).color
+                                      }`}
+                                    >
                                       {r.grade}
                                     </span>
                                   </td>
                                   <td className="py-2.5 px-3 text-center">
                                     <span
                                       className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                                        r.result === 'PASS'
+                                        isLeave
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : r.result === 'PASS'
                                           ? isBelow
                                             ? 'bg-amber-200 text-amber-950'
                                             : 'bg-emerald-100 text-emerald-800'
@@ -2152,7 +2408,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                           : 'bg-slate-100 text-slate-500'
                                       }`}
                                     >
-                                      {r.result}
+                                      {isAbsent ? 'ABSENT' : r.result}
                                     </span>
                                   </td>
                                   <td className="py-2.5 px-3 text-slate-600 text-[11px]">{r.remarks || '-'}</td>
@@ -3148,36 +3404,56 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                 <tbody className="divide-y divide-slate-100">
                   {getStudentEnrolledPapers(currentExam, previewStudentCard.student).map((p) => {
                     const m = previewStudentCard.subjectMarks[p.subjectName];
+                    const isLeave = m?.attendanceStatus === 'Leave';
+                    const isAbsent = m?.attendanceStatus === 'Absent';
                     const has = m && m.obtainedMarks !== null;
                     const highlightThresh = Math.max(passingPct, settings.lowMarksThreshold ?? 60);
-                    const isBelow = has && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
+                    const isBelow = !isLeave && has && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
                     return (
                       <tr
                         key={p.subjectName}
-                        className={isBelow ? 'bg-rose-100/90 text-rose-950 font-semibold' : ''}
+                        className={
+                          isLeave
+                            ? 'bg-amber-50/70 text-amber-950'
+                            : isBelow
+                            ? 'bg-rose-100/90 text-rose-950 font-semibold'
+                            : ''
+                        }
                       >
                         <td className="py-2 px-3 font-bold">
                           {p.subjectName}
-                          {isBelow && (
+                          {isLeave ? (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                              Leave (Excluded)
+                            </span>
+                          ) : isBelow && (
                             <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-200 text-rose-900 text-[9px] font-extrabold">
-                              &lt;{highlightThresh}%
+                              {isAbsent ? 'ABSENT' : `<${highlightThresh}%`}
                             </span>
                           )}
                         </td>
-                        <td className="py-2 px-2 text-center font-mono text-slate-600">{p.totalMarks}</td>
+                        <td className="py-2 px-2 text-center font-mono text-slate-600">
+                          {isLeave ? <span className="line-through text-slate-400">{p.totalMarks}</span> : p.totalMarks}
+                        </td>
                         <td className="py-2 px-2 text-center font-mono text-slate-600">{p.passMarks}</td>
                         <td className="py-2 px-2 text-center font-mono font-bold">
-                          {has ? m.obtainedMarks : '-'}
+                          {isLeave ? 'Leave' : isAbsent ? 'AB (0)' : has ? m.obtainedMarks : '-'}
                         </td>
                         <td className="py-2 px-2 text-center font-mono font-bold">
-                          {has && m.percentage !== null ? `${m.percentage}%` : '-'}
+                          {isLeave ? 'Excluded' : has && m.percentage !== null ? `${m.percentage}%` : '-'}
                         </td>
-                        <td className="py-2 px-2 text-center font-bold">{has ? m.grade : 'N/A'}</td>
+                        <td className="py-2 px-2 text-center font-bold">
+                          {isLeave ? 'Leave' : has ? m.grade : 'N/A'}
+                        </td>
                         <td className="py-2 px-3 text-center">
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              !has
+                              isLeave
+                                ? 'bg-amber-100 text-amber-800'
+                                : !has
                                 ? 'bg-slate-100 text-slate-500'
+                                : isAbsent
+                                ? 'bg-rose-700 text-white'
                                 : m.isLow
                                 ? 'bg-rose-700 text-white'
                                 : isBelow
@@ -3185,7 +3461,17 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                                 : 'bg-emerald-100 text-emerald-800'
                             }`}
                           >
-                            {!has ? 'PENDING' : m.isLow ? 'FAIL' : isBelow ? `BELOW ${highlightThresh}%` : 'PASS'}
+                            {isLeave
+                              ? 'LEAVE'
+                              : !has
+                              ? 'PENDING'
+                              : isAbsent
+                              ? 'ABSENT (0)'
+                              : m.isLow
+                              ? 'FAIL'
+                              : isBelow
+                              ? `BELOW ${highlightThresh}%`
+                              : 'PASS'}
                           </span>
                         </td>
                       </tr>
@@ -3196,10 +3482,15 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
 
               <div className="p-3.5 rounded-xl bg-slate-100 border border-slate-200 flex flex-wrap items-center justify-between gap-2 font-bold text-slate-900">
                 <span>
-                  Grand Total: {previewStudentCard.totalObtained} / {previewStudentCard.totalMaxEntered || previewStudentCard.examGrandTotal}
+                  Grand Total:{' '}
+                  {previewStudentCard.totalMaxEntered > 0
+                    ? `${previewStudentCard.totalObtained} / ${previewStudentCard.totalMaxEntered}`
+                    : previewStudentCard.result === 'LEAVE'
+                    ? 'Leave (Excluded)'
+                    : `${previewStudentCard.totalObtained} / ${previewStudentCard.examGrandTotal}`}
                 </span>
                 <span>
-                  Overall %: {previewStudentCard.percentage !== null ? `${previewStudentCard.percentage}%` : 'N/A'}
+                  Overall %: {previewStudentCard.percentage !== null ? `${previewStudentCard.percentage}%` : previewStudentCard.result === 'LEAVE' ? 'Leave' : 'N/A'}
                 </span>
                 <span>Grade: {previewStudentCard.grade}</span>
                 <span>
@@ -3211,6 +3502,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                       ? 'bg-emerald-700 text-white'
                       : previewStudentCard.result === 'FAIL'
                       ? 'bg-rose-700 text-white'
+                      : previewStudentCard.result === 'LEAVE'
+                      ? 'bg-amber-100 text-amber-800'
                       : 'bg-slate-300 text-slate-700'
                   }`}
                 >

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { StorageService } from '../../db/storage';
 import { useAuth } from '../../context/AuthContext';
+import { useCloudSyncTick } from '../../hooks/useCloudSync';
 import {
   Users,
   CalendarCheck,
@@ -21,7 +22,7 @@ import {
   LogIn,
 } from 'lucide-react';
 import { StudentAlert, AlertSeverity } from '../../types';
-import { getMarkExactPercentage } from '../../utils/examExcelUtils';
+import { getMarkExactPercentage, isMarkAbsent, isMarkLeave } from '../../utils/examExcelUtils';
 
 interface MainDashboardProps {
   onSelectStudent: (studentId: string) => void;
@@ -44,16 +45,17 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
   const canOpenBulkExamExcel =
     currentRole === 'admin' || currentRole === 'principal' || currentRole === 'it_department';
   const canOpenOperationsTabs = canOpenPortfolio;
-  const settings = StorageService.getSettings();
-  const students = StorageService.getStudents();
-  const classes = StorageService.getClasses();
-  const subjects = StorageService.getSubjects();
-  const users = StorageService.getUsers();
-  const attendance = StorageService.getAttendance();
-  const marks = StorageService.getMarks();
-  const monitoring = StorageService.getMonitoring();
-  const complaints = StorageService.getComplaints();
-  const parentMeetings = StorageService.getParentMeetings();
+  const syncTick = useCloudSyncTick();
+  const settings = useMemo(() => StorageService.getSettings(), [syncTick]);
+  const students = useMemo(() => StorageService.getStudents(), [syncTick]);
+  const classes = useMemo(() => StorageService.getClasses(), [syncTick]);
+  const subjects = useMemo(() => StorageService.getSubjects(), [syncTick]);
+  const users = useMemo(() => StorageService.getUsers(), [syncTick]);
+  const attendance = useMemo(() => StorageService.getAttendance(), [syncTick]);
+  const marks = useMemo(() => StorageService.getMarks(), [syncTick]);
+  const monitoring = useMemo(() => StorageService.getMonitoring(), [syncTick]);
+  const complaints = useMemo(() => StorageService.getComplaints(), [syncTick]);
+  const parentMeetings = useMemo(() => StorageService.getParentMeetings(), [syncTick]);
 
   // Compute live alerts from alert engine
   const studentsRequiringContact = useMemo(() => {
@@ -77,11 +79,12 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
   const lateCount = todayAttendance.filter((a) => a.status === 'Late').length;
   const pendingVerification = todayAttendance.filter((a) => !a.isVerified).length;
 
-  // Academic stats (<60% low marks)
+  // Academic stats (<60% low marks, excluding Leave)
   const lowMarksRecords = useMemo(() => {
     return marks.filter((m) => {
+      if (isMarkLeave(m)) return false;
       const exactPct = getMarkExactPercentage(m);
-      return m.obtainedMarks !== null && exactPct !== null && exactPct < (settings.lowMarksThreshold || 60);
+      return (isMarkAbsent(m) || m.obtainedMarks !== null) && exactPct !== null && exactPct < (settings.lowMarksThreshold || 60);
     });
   }, [marks, settings]);
 
@@ -564,33 +567,36 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             {lowMarksRecords.length === 0 ? (
               <p className="text-xs text-slate-500 py-4 text-center">No scores below 60% recorded.</p>
             ) : (
-              lowMarksRecords.slice(0, 4).map((rec) => (
-                <div
-                  key={rec.id}
-                  className="p-2.5 rounded-xl border border-rose-100 bg-rose-50/40 flex items-center justify-between text-xs"
-                >
-                  <div>
-                    <span
-                      className={`font-bold text-slate-900 ${canOpenPortfolio ? 'cursor-pointer hover:underline' : ''}`}
-                      onClick={() => canOpenPortfolio && onSelectStudent(rec.studentId)}
-                    >
-                      {rec.studentName}
-                    </span>{' '}
-                    <span className="text-slate-400">(Roll #{rec.rollNo})</span>
-                    <div className="text-[11px] text-slate-500">
-                      {rec.subjectName} • {rec.obtainedMarks}/{rec.totalMarks}
+              lowMarksRecords.slice(0, 4).map((rec) => {
+                const isAbsent = isMarkAbsent(rec);
+                return (
+                  <div
+                    key={rec.id}
+                    className="p-2.5 rounded-xl border border-rose-100 bg-rose-50/40 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <span
+                        className={`font-bold text-slate-900 ${canOpenPortfolio ? 'cursor-pointer hover:underline' : ''}`}
+                        onClick={() => canOpenPortfolio && onSelectStudent(rec.studentId)}
+                      >
+                        {rec.studentName}
+                      </span>{' '}
+                      <span className="text-slate-400">(Roll #{rec.rollNo})</span>
+                      <div className="text-[11px] text-slate-500">
+                        {rec.subjectName} • {isAbsent ? `AB (0)/${rec.totalMarks}` : `${rec.obtainedMarks}/${rec.totalMarks}`}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-xs font-bold text-rose-600 bg-white px-2 py-0.5 rounded border border-rose-200 shadow-xs">
+                        {isAbsent ? 'AB (0%)' : `${getMarkExactPercentage(rec)}%`}
+                      </span>
+                      <div className="text-[10px] text-rose-500 font-semibold mt-0.5">
+                        {isAbsent ? 'Absent' : 'Needs Help'}
+                      </div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <span className="text-xs font-bold text-rose-600 bg-white px-2 py-0.5 rounded border border-rose-200 shadow-xs">
-                      {getMarkExactPercentage(rec)}%
-                    </span>
-                    <div className="text-[10px] text-rose-500 font-semibold mt-0.5">
-                      Needs Help
-                    </div>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 

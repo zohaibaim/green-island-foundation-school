@@ -1,5 +1,5 @@
 import { StorageService } from '../db/storage';
-import { getMarkExactPercentage } from './examExcelUtils';
+import { getMarkExactPercentage, isMarkAbsent, isMarkLeave } from './examExcelUtils';
 import {
   AttendanceRecord,
   DailyActivity,
@@ -52,6 +52,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
 
   const marks: StudentMarkRecord[] = StorageService.getMarks();
   const exams: Examination[] = StorageService.getExaminations();
+  const examsById = new Map(exams.map((e) => [e.id, e]));
   const attendance: AttendanceRecord[] = StorageService.getAttendance();
   const monitoring: DailySubjectMonitoring[] = StorageService.getMonitoring();
   const complaints: StudentComplaint[] = StorageService.getComplaints();
@@ -75,15 +76,17 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       const alerts = StorageService.getStudentAlerts(std.id);
 
       const rows: (string | number)[][] = stdMarks.map((m) => {
-        const ex = exams.find((e) => e.id === m.examinationId);
+        const ex = examsById.get(m.examinationId);
         const exactPct = getMarkExactPercentage(m);
+        const isLeave = isMarkLeave(m);
+        const isAbsent = isMarkAbsent(m);
         return [
           ex?.name || m.examName || 'Examination',
           m.subjectName,
-          m.obtainedMarks !== null ? m.obtainedMarks : '-',
-          m.totalMarks,
-          exactPct !== null ? `${exactPct}%` : '-',
-          m.grade,
+          isLeave ? 'Leave' : isAbsent ? 'AB (0)' : m.obtainedMarks !== null ? m.obtainedMarks : '-',
+          isLeave ? `${m.totalMarks} (Excl)` : m.totalMarks,
+          isLeave ? '-' : exactPct !== null ? `${exactPct}%` : '-',
+          isLeave ? 'Leave' : isAbsent ? 'Absent' : m.grade,
           m.teacherName || '-',
         ];
       });
@@ -109,12 +112,23 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
         a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
     );
 
+    const alertsMap = StorageService.computeAllStudentAlerts();
+    const attByStudent = new Map<string, AttendanceRecord[]>();
+    attendance.forEach((a) => {
+      let arr = attByStudent.get(a.studentId);
+      if (!arr) {
+        arr = [];
+        attByStudent.set(a.studentId, arr);
+      }
+      arr.push(a);
+    });
+
     let studentsWithAlerts = 0;
     const rows: (string | number)[][] = sortedStudents.map((s) => {
-      const sAtt = attendance.filter((a) => a.studentId === s.id);
+      const sAtt = attByStudent.get(s.id) || [];
       const presentCount = sAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
       const attPct = sAtt.length > 0 ? `${Math.round((presentCount / sAtt.length) * 100)}%` : 'No Logs';
-      const sAlerts = StorageService.getStudentAlerts(s.id);
+      const sAlerts = alertsMap.get(s.id) || [];
       if (sAlerts.length > 0) studentsWithAlerts += 1;
 
       return [
@@ -171,17 +185,17 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       if (!inClassScope(m.classId, m.sectionId, classId, sectionId)) return false;
       if (!matchesTargetStudent(m.studentId)) return false;
       if (subjectFilter !== 'ALL' && m.subjectName !== subjectFilter) return false;
-      const ex = exams.find((e) => e.id === m.examinationId);
+      const ex = examsById.get(m.examinationId);
       const effectiveThresh = ex?.passingPercentage ?? thresh;
       const exactPct = getMarkExactPercentage(m);
-      return m.obtainedMarks !== null && exactPct !== null && exactPct < effectiveThresh;
+      return !isMarkLeave(m) && m.obtainedMarks !== null && exactPct !== null && exactPct < effectiveThresh;
     });
 
     return {
       columns: ['Roll #', 'Student Name', 'Class-Sec', 'Examination', 'Subject', 'Obtained / Total', '%', 'Teacher'],
       rows: filtered.map((m) => {
         const std = studentById.get(m.studentId);
-        const ex = exams.find((e) => e.id === m.examinationId);
+        const ex = examsById.get(m.examinationId);
         const exactPct = getMarkExactPercentage(m);
         return [
           m.rollNo,
@@ -189,7 +203,7 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
           std ? `${std.className}-${std.sectionId}` : m.sectionId,
           ex?.name || m.examName || 'Exam',
           m.subjectName,
-          `${m.obtainedMarks} / ${m.totalMarks}`,
+          isMarkAbsent(m) ? `AB (0) / ${m.totalMarks}` : `${m.obtainedMarks} / ${m.totalMarks}`,
           exactPct !== null ? `${exactPct}%` : '-',
           m.teacherName || '-',
         ];
@@ -257,8 +271,18 @@ export function buildNonExamReportData(params: ReportFilterParams): GenericRepor
       return true;
     });
 
+    const attByStd = new Map<string, AttendanceRecord[]>();
+    relevantAtt.forEach((a) => {
+      let arr = attByStd.get(a.studentId);
+      if (!arr) {
+        arr = [];
+        attByStd.set(a.studentId, arr);
+      }
+      arr.push(a);
+    });
+
     const rows = targetStudents.map((std) => {
-      const logs = relevantAtt.filter((a) => a.studentId === std.id);
+      const logs = attByStd.get(std.id) || [];
       const pres = logs.filter((a) => a.status === 'Present' || a.status === 'Late').length;
       const abs = logs.filter((a) => a.status === 'Absent').length;
       const late = logs.filter((a) => a.status === 'Late').length;

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { StorageService } from '../../db/storage';
 import { useAuth } from '../../context/AuthContext';
 import { useCloudSync } from '../../hooks/useCloudSync';
@@ -67,15 +67,15 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   const { currentRole } = useAuth();
   const isSubjectCoordinator = currentRole === 'subject_coordinator';
 
-  const [, setSyncTick] = useState(0);
+  const [syncTick, setSyncTick] = useState(0);
   useCloudSync(() => setSyncTick((t) => t + 1));
 
-  const settings = StorageService.getSettings();
-  const classes = StorageService.getClasses();
-  const subjects = StorageService.getSubjects();
-  const students = StorageService.getStudents();
-  const exams = StorageService.getExaminations();
-  const marks = StorageService.getMarks();
+  const settings = useMemo(() => StorageService.getSettings(), [syncTick]);
+  const classes = useMemo(() => StorageService.getClasses(), [syncTick]);
+  const subjects = useMemo(() => StorageService.getSubjects(), [syncTick]);
+  const students = useMemo(() => StorageService.getStudents(), [syncTick]);
+  const exams = useMemo(() => StorageService.getExaminations(), [syncTick]);
+  const marks = useMemo(() => StorageService.getMarks(), [syncTick]);
 
   const reportSheetRef = useRef<HTMLDivElement>(null);
 
@@ -104,6 +104,8 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   const [dateFilter, setDateFilter] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>(() => new Date().toISOString().slice(0, 7));
   const [generatedNotice, setGeneratedNotice] = useState<string>('');
+  const [showAllRows, setShowAllRows] = useState<boolean>(false);
+  const PREVIEW_ROW_LIMIT = 150;
 
   const effectiveReportId = visibleReports.some((r) => r.id === selectedReportId)
     ? selectedReportId
@@ -278,6 +280,10 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     exams,
   ]);
 
+  useEffect(() => {
+    setShowAllRows(false);
+  }, [effectiveReportId, selectedClassId, selectedSectionId, activeExam?.id, effectiveSubject, matchedStudent?.id]);
+
   const handleGenerateReportClick = () => {
     const count = isExamResultReport
       ? effectiveSubject !== 'ALL'
@@ -437,9 +443,19 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
               'Student Name': r.student.name,
               Section: r.student.sectionId,
               Subject: effectiveSubject,
-              Obtained: r.obtainedMarks ?? '-',
-              'Max Marks': r.maxMarks,
-              'Percentage (%)': r.percentage !== null ? `${r.percentage}%` : '-',
+              Obtained:
+                r.attendanceStatus === 'Leave'
+                  ? 'Leave (Excluded)'
+                  : r.attendanceStatus === 'Absent'
+                  ? 'AB (0)'
+                  : r.obtainedMarks ?? '-',
+              'Max Marks': r.attendanceStatus === 'Leave' ? 0 : r.maxMarks,
+              'Percentage (%)':
+                r.attendanceStatus === 'Leave'
+                  ? 'Leave'
+                  : r.percentage !== null
+                  ? `${r.percentage}%`
+                  : '-',
               Grade: r.grade,
               Result: r.result,
             }))
@@ -453,11 +469,19 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
               };
               examPapers.forEach((p) => {
                 const m = r.subjectMarks[p.subjectName];
-                row[p.subjectName] = m && m.obtainedMarks !== null ? m.obtainedMarks : '-';
+                if (m?.notEnrolled) {
+                  row[p.subjectName] = 'N/A';
+                } else if (m?.attendanceStatus === 'Leave') {
+                  row[p.subjectName] = 'Leave';
+                } else if (m?.attendanceStatus === 'Absent') {
+                  row[p.subjectName] = 'AB (0)';
+                } else {
+                  row[p.subjectName] = m && m.obtainedMarks !== null ? m.obtainedMarks : '-';
+                }
               });
-              row['Total Obtained'] = r.totalObtained;
+              row['Total Obtained'] = r.totalMaxEntered > 0 ? r.totalObtained : r.result === 'LEAVE' ? 'Leave' : 0;
               row['Total Max'] = r.totalMaxEntered;
-              row['Overall %'] = r.percentage !== null ? `${r.percentage}%` : '-';
+              row['Overall %'] = r.percentage !== null ? `${r.percentage}%` : r.result === 'LEAVE' ? 'Leave' : '-';
               row['Grade'] = r.grade;
               row['Result'] = r.result;
               return row;
@@ -473,6 +497,15 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     // For Overall / Class-Wise / Section-Wise Student Profiles Report (#1 without single student), export complete profile columns
     if (effectiveReportId === 1 && !matchedStudent) {
       const allAttendance = StorageService.getAttendance();
+      const alertsMap = StorageService.computeAllStudentAlerts();
+      const attByStudent = new Map<string, { total: number; present: number }>();
+      allAttendance.forEach((a) => {
+        const cur = attByStudent.get(a.studentId) || { total: 0, present: 0 };
+        cur.total++;
+        if (a.status === 'Present' || a.status === 'Late') cur.present++;
+        attByStudent.set(a.studentId, cur);
+      });
+
       const sortedProfiles = [...scopedStudents].sort(
         (a, b) =>
           a.className.localeCompare(b.className, undefined, { numeric: true }) ||
@@ -480,10 +513,9 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
           a.rollNo.localeCompare(b.rollNo, undefined, { numeric: true })
       );
       const profileRows = sortedProfiles.map((s) => {
-        const sAtt = allAttendance.filter((a) => a.studentId === s.id);
-        const pres = sAtt.filter((a) => a.status === 'Present' || a.status === 'Late').length;
-        const attPct = sAtt.length > 0 ? `${Math.round((pres / sAtt.length) * 100)}%` : 'No Logs';
-        const sAlerts = StorageService.getStudentAlerts(s.id);
+        const sAtt = attByStudent.get(s.id);
+        const attPct = sAtt && sAtt.total > 0 ? `${Math.round((sAtt.present / sAtt.total) * 100)}%` : 'No Logs';
+        const sAlerts = alertsMap.get(s.id) || [];
         return {
           'Roll No': s.rollNo,
           'Admission No': s.admissionNo,
@@ -1006,24 +1038,45 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                               </td>
                             </tr>
                           ) : (
-                            subjectPreview.rows.map((r) => {
+                            (showAllRows ? subjectPreview.rows : subjectPreview.rows.slice(0, PREVIEW_ROW_LIMIT)).map((r) => {
+                              const isLeave = r.attendanceStatus === 'Leave' || r.result === 'LEAVE';
+                              const isAbsent = r.attendanceStatus === 'Absent';
                               const isBelow =
+                                !isLeave &&
                                 r.obtainedMarks !== null &&
                                 (r.isLow || (r.percentage !== null && r.percentage < highlightThresh));
                               return (
                                 <tr
                                   key={r.student.id}
-                                  className={isBelow ? 'bg-rose-100/85 text-rose-950' : ''}
+                                  className={
+                                    isLeave
+                                      ? 'bg-amber-50/70 text-amber-950'
+                                      : isBelow
+                                      ? 'bg-rose-100/85 text-rose-950'
+                                      : ''
+                                  }
                                 >
                                   <td className="py-2 px-2.5 text-center font-mono font-bold">{r.student.rollNo}</td>
                                   <td className="py-2 px-2.5 font-bold">{r.student.name}</td>
                                   <td className="py-2 px-2 text-center">{r.student.sectionId}</td>
                                   <td className="py-2 px-2.5 text-center font-mono font-bold">
-                                    {r.obtainedMarks ?? '-'}
+                                    {isLeave ? (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">
+                                        Leave
+                                      </span>
+                                    ) : isAbsent ? (
+                                      <span className="text-rose-800 font-extrabold">AB (0)</span>
+                                    ) : (
+                                      r.obtainedMarks ?? '-'
+                                    )}
                                   </td>
-                                  <td className="py-2 px-2.5 text-center font-mono">{r.maxMarks}</td>
+                                  <td className="py-2 px-2.5 text-center font-mono">
+                                    {isLeave ? <span className="line-through text-slate-400">{r.maxMarks}</span> : r.maxMarks}
+                                  </td>
                                   <td className="py-2 px-2.5 text-center font-mono font-bold">
-                                    {r.percentage !== null ? (
+                                    {isLeave ? (
+                                      <span className="text-amber-700 text-[11px]">Excluded</span>
+                                    ) : r.percentage !== null ? (
                                       <span className={isBelow ? 'px-1.5 py-0.5 rounded bg-rose-200 text-rose-950 font-extrabold' : ''}>
                                         {r.percentage}%
                                       </span>
@@ -1035,7 +1088,9 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                                   <td className="py-2 px-2.5 text-center font-bold">
                                     <span
                                       className={`px-2 py-0.5 rounded text-[10px] ${
-                                        r.result === 'FAIL'
+                                        isLeave
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : r.result === 'FAIL'
                                           ? 'bg-rose-700 text-white'
                                           : isBelow
                                           ? 'bg-amber-200 text-amber-950'
@@ -1044,7 +1099,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                                           : 'text-slate-400'
                                       }`}
                                     >
-                                      {r.result}
+                                      {isAbsent ? 'ABSENT' : r.result}
                                     </span>
                                   </td>
                                 </tr>
@@ -1054,6 +1109,22 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                         </tbody>
                       </table>
                     </div>
+                    {subjectPreview.rows.length > PREVIEW_ROW_LIMIT && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs no-print">
+                        <span className="text-slate-600">
+                          {showAllRows
+                            ? `Showing all ${subjectPreview.rows.length} rows.`
+                            : `Showing first ${PREVIEW_ROW_LIMIT} of ${subjectPreview.rows.length} rows for fast preview (PDF & Excel include all ${subjectPreview.rows.length} rows).`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAllRows((prev) => !prev)}
+                          className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold transition-colors"
+                        >
+                          {showAllRows ? `Collapse to First ${PREVIEW_ROW_LIMIT}` : `Show All ${subjectPreview.rows.length} Rows`}
+                        </button>
+                      </div>
+                    )}
                   </>
                 );
               })()}
@@ -1106,7 +1177,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                               </td>
                             </tr>
                           ) : (
-                            consolidatedPreview.rows.map((r) => {
+                            (showAllRows ? consolidatedPreview.rows : consolidatedPreview.rows.slice(0, PREVIEW_ROW_LIMIT)).map((r) => {
                               const overallBelow = r.percentage !== null && r.percentage < highlightThresh;
                               return (
                                 <tr key={r.student.id}>
@@ -1120,6 +1191,28 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                                       return (
                                         <td key={p.subjectName} className="py-2 px-1.5 text-center bg-slate-100 text-slate-400 text-[10px]">
                                           N/A
+                                        </td>
+                                      );
+                                    }
+                                    if (m?.attendanceStatus === 'Leave') {
+                                      return (
+                                        <td
+                                          key={p.subjectName}
+                                          title={`${p.subjectName}: On Leave (Excluded from total & percentage)`}
+                                          className="py-2 px-1.5 text-center bg-amber-50 text-amber-800 font-bold text-[10px]"
+                                        >
+                                          Leave
+                                        </td>
+                                      );
+                                    }
+                                    if (m?.attendanceStatus === 'Absent') {
+                                      return (
+                                        <td
+                                          key={p.subjectName}
+                                          title={`${p.subjectName}: Absent (0/${m.totalMarks} counted in total)`}
+                                          className="py-2 px-1.5 text-center font-mono bg-rose-100 text-rose-950 font-extrabold ring-1 ring-inset ring-rose-300"
+                                        >
+                                          AB (0)*
                                         </td>
                                       );
                                     }
@@ -1141,14 +1234,18 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                                     );
                                   })}
                                   <td className="py-2 px-2 text-center font-mono font-bold">
-                                    {r.hasAnyMark ? `${r.totalObtained}/${r.totalMaxEntered}` : '-'}
+                                    {r.totalMaxEntered > 0
+                                      ? `${r.totalObtained}/${r.totalMaxEntered}`
+                                      : r.result === 'LEAVE'
+                                      ? 'Leave'
+                                      : '-'}
                                   </td>
                                   <td
                                     className={`py-2 px-2 text-center font-mono font-bold ${
                                       overallBelow ? 'bg-rose-100 text-rose-950 font-extrabold' : ''
                                     }`}
                                   >
-                                    {r.percentage !== null ? `${r.percentage}%` : '-'}
+                                    {r.percentage !== null ? `${r.percentage}%` : r.result === 'LEAVE' ? 'Leave' : '-'}
                                   </td>
                                   <td className="py-2 px-2 text-center font-bold">{r.grade}</td>
                                   <td className="py-2 px-2 text-center font-bold">
@@ -1158,6 +1255,8 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                                           ? 'bg-rose-700 text-white'
                                           : r.result === 'PASS'
                                           ? 'bg-emerald-100 text-emerald-800'
+                                          : r.result === 'LEAVE'
+                                          ? 'bg-amber-100 text-amber-800'
                                           : 'text-slate-400'
                                       }`}
                                     >
@@ -1171,6 +1270,22 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                         </tbody>
                       </table>
                     </div>
+                    {consolidatedPreview.rows.length > PREVIEW_ROW_LIMIT && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs no-print">
+                        <span className="text-slate-600">
+                          {showAllRows
+                            ? `Showing all ${consolidatedPreview.rows.length} rows.`
+                            : `Showing first ${PREVIEW_ROW_LIMIT} of ${consolidatedPreview.rows.length} rows for fast preview (PDF & Excel include all ${consolidatedPreview.rows.length} rows).`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAllRows((prev) => !prev)}
+                          className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold transition-colors"
+                        >
+                          {showAllRows ? `Collapse to First ${PREVIEW_ROW_LIMIT}` : `Show All ${consolidatedPreview.rows.length} Rows`}
+                        </button>
+                      </div>
+                    )}
                   </>
                 );
               })()}
@@ -1218,7 +1333,7 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {genericReportData.rows.map((row, idx) => (
+                    {(showAllRows ? genericReportData.rows : genericReportData.rows.slice(0, PREVIEW_ROW_LIMIT)).map((row, idx) => (
                       <tr key={idx} className="hover:bg-slate-50">
                         {row.map((cell, cIdx) => (
                           <td
@@ -1232,6 +1347,22 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
                     ))}
                   </tbody>
                 </table>
+                {genericReportData.rows.length > PREVIEW_ROW_LIMIT && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs no-print">
+                    <span className="text-slate-600">
+                      {showAllRows
+                        ? `Showing all ${genericReportData.rows.length} rows.`
+                        : `Showing first ${PREVIEW_ROW_LIMIT} of ${genericReportData.rows.length} rows for fast preview (PDF & Excel include all ${genericReportData.rows.length} rows).`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllRows((prev) => !prev)}
+                      className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold transition-colors"
+                    >
+                      {showAllRows ? `Collapse to First ${PREVIEW_ROW_LIMIT}` : `Show All ${genericReportData.rows.length} Rows`}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

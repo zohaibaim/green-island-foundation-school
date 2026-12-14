@@ -73,11 +73,14 @@ export const DisciplineManager: React.FC<{ onSelectStudent: (id: string) => void
 
   // SECTION 12.1: Repeated Complaint Tracker (Same student + Same Category)
   const repeatedComplaintAlerts = useMemo(() => {
+    const studentById = new Map<string, Student>();
+    allStudents.forEach((s) => studentById.set(s.id, s));
+
     const map: Record<string, { student: Student; category: ComplaintCategory; count: number; items: StudentComplaint[] }> = {};
 
     complaints.forEach((c) => {
       const key = `${c.studentId}_${c.category}`;
-      const std = allStudents.find((s) => s.id === c.studentId);
+      const std = studentById.get(c.studentId);
       if (!std) return;
 
       if (!map[key]) {

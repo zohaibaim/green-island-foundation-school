@@ -21,9 +21,9 @@ export const AttendanceManager: React.FC<{ onSelectStudent: (id: string) => void
   onSelectStudent,
 }) => {
   const { canMarkAttendance, currentUser } = useAuth();
-  const classes = StorageService.getClasses();
   const [allStudents, setAllStudents] = useState<Student[]>(() => StorageService.getStudents());
   const [cloudAttTick, setCloudAttTick] = useState(0);
+  const classes = useMemo(() => StorageService.getClasses(), [cloudAttTick]);
   const isDirtyRef = React.useRef(false);
 
   React.useEffect(() => {
@@ -214,7 +214,7 @@ export const AttendanceManager: React.FC<{ onSelectStudent: (id: string) => void
   const consecutiveAbsenceStudents = useMemo(() => {
     const contactList = StorageService.getStudentsRequiringParentContact();
     return contactList.filter((item) => item.alerts.some((a) => a.category === 'Consecutive Absence'));
-  }, [attendanceMap]);
+  }, [cloudAttTick, saveSuccessMsg]);
 
   const statusBadgeColor = (st: AttendanceStatus) => {
     switch (st) {

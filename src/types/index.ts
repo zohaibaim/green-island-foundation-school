@@ -218,9 +218,10 @@ export interface StudentMarkRecord {
   sectionId: string;
   subjectName: string;
   totalMarks: number;
-  obtainedMarks: number | null; // null if unrecorded/exempt
+  obtainedMarks: number | null; // null if unrecorded/leave/exempt
   percentage: number | null;
   grade: string;
+  attendanceStatus?: 'Present' | 'Absent' | 'Leave';
   remarks?: string;
   teacherId: string;
   teacherName: string;

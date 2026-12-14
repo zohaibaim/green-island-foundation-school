@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { StorageService } from '../../db/storage';
 import { useAuth } from '../../context/AuthContext';
 import { useCloudSync } from '../../hooks/useCloudSync';
@@ -34,10 +34,12 @@ interface StudentListProps {
 export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => {
   const { canEditStudentDetails, canManageUsers } = useAuth();
   const [students, setStudents] = useState<Student[]>(() => StorageService.getStudents());
-  const classes = StorageService.getClasses();
+  const [syncTick, setSyncTick] = useState(0);
+  const classes = useMemo(() => StorageService.getClasses(), [syncTick]);
 
   useCloudSync(() => {
     setStudents(StorageService.getStudents());
+    setSyncTick((t) => t + 1);
   });
 
   // Quick Navigation State (Section 7: Select Class → Select Section → Enter Roll Number → Open)
@@ -50,6 +52,8 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
   const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>('ALL');
   const [selectedAlertFilter, setSelectedAlertFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showAllStudents, setShowAllStudents] = useState<boolean>(false);
+  const STUDENT_LIST_LIMIT = 100;
 
   // Modal State for New Student
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -134,6 +138,15 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
       return true;
     });
   }, [students, selectedClassFilter, selectedSectionFilter, selectedAlertFilter, searchQuery, alertsMap]);
+
+  useEffect(() => {
+    setShowAllStudents(false);
+  }, [selectedClassFilter, selectedSectionFilter, selectedAlertFilter, searchQuery]);
+
+  const visibleStudents = useMemo(
+    () => (showAllStudents ? filteredStudents : filteredStudents.slice(0, STUDENT_LIST_LIMIT)),
+    [filteredStudents, showAllStudents]
+  );
 
   // Export to Excel using SheetJS
   const handleExportExcel = () => {
@@ -513,7 +526,7 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map((std) => {
+                visibleStudents.map((std) => {
                   const studentAlerts = alertsMap.get(std.id) || [];
                   const isRed = studentAlerts.some((a) => a.severity === 'RED');
                   const isOrange = studentAlerts.some((a) => a.severity === 'ORANGE');
@@ -665,6 +678,22 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
             </tbody>
           </table>
         </div>
+        {filteredStudents.length > STUDENT_LIST_LIMIT && (
+          <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">
+              {showAllStudents
+                ? `Displaying all ${filteredStudents.length} students.`
+                : `Showing first ${STUDENT_LIST_LIMIT} of ${filteredStudents.length} students for fast scrolling. Use filters above or click Show All.`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllStudents((prev) => !prev)}
+              className="px-3.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold border border-emerald-200 transition-colors"
+            >
+              {showAllStudents ? `Show First ${STUDENT_LIST_LIMIT}` : `Show All ${filteredStudents.length} Students`}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Registration Modal */}

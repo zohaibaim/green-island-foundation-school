@@ -34,13 +34,13 @@ export const DailyMonitoringManager: React.FC<{ onSelectStudent: (id: string) =>
   onSelectStudent,
 }) => {
   const { currentUser, currentRole, canMonitorSubject, isSubjectAssignedToUser } = useAuth();
-  const classes = StorageService.getClasses();
-  const subjects = StorageService.getSubjects();
   const [allStudents, setAllStudents] = useState<Student[]>(() => StorageService.getStudents());
   const [monitoringRecords, setMonitoringRecords] = useState<DailySubjectMonitoring[]>(() =>
     StorageService.getMonitoring()
   );
   const [cloudMonTick, setCloudMonTick] = useState(0);
+  const classes = useMemo(() => StorageService.getClasses(), [cloudMonTick]);
+  const subjects = useMemo(() => StorageService.getSubjects(), [cloudMonTick]);
   const isDirtyRef = React.useRef(false);
 
   useEffect(() => {
@@ -259,10 +259,9 @@ export const DailyMonitoringManager: React.FC<{ onSelectStudent: (id: string) =>
 
   const handleSaveMonitoring = () => {
     if (!isEditable) return;
-    classStudents.forEach((std) => {
+    const recordsToSave = classStudents.map((std) => {
       const data = formState[std.id] || { ...DEFAULT_ENTRY };
-
-      StorageService.addMonitoring({
+      return {
         date: selectedDate,
         studentId: std.id,
         studentName: std.name,
@@ -276,12 +275,13 @@ export const DailyMonitoringManager: React.FC<{ onSelectStudent: (id: string) =>
         notebookBrought: data.notebookBrought,
         homeworkCompleted: data.homeworkCompleted,
         classworkCompleted: data.classworkCompleted,
-        assignmentCompleted: 'Not Applicable',
-        requiredMaterialBrought: data.textbookBrought === 'No' ? 'No' : 'Yes',
+        assignmentCompleted: 'Not Applicable' as const,
+        requiredMaterialBrought: (data.textbookBrought === 'No' ? 'No' : 'Yes') as TriState,
         remarks: data.remarks,
-      });
+      };
     });
 
+    StorageService.saveBulkMonitoring(recordsToSave);
     isDirtyRef.current = false;
     setMonitoringRecords(StorageService.getMonitoring());
     setSaveSuccessMsg(

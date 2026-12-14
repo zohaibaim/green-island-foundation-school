@@ -45,7 +45,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { compressPassportPhoto } from '../../utils/imageUtils';
-import { getMarkExactPercentage } from '../../utils/examExcelUtils';
+import { getMarkExactPercentage, isMarkAbsent, isMarkLeave } from '../../utils/examExcelUtils';
 
 interface StudentPortfolioProps {
   studentId: string;
@@ -817,10 +817,21 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                       const ex = getExamForMark(m.examinationId);
                       const passThreshold = ex?.passingPercentage ?? 60;
                       const highlightThreshold = Math.max(passThreshold, 60);
+                      const isLeave = isMarkLeave(m);
+                      const isAbsent = isMarkAbsent(m);
                       const exactPct = getMarkExactPercentage(m);
-                      const isLow = exactPct !== null && exactPct < highlightThreshold;
+                      const isLow = !isLeave && exactPct !== null && exactPct < highlightThreshold;
                       return (
-                        <tr key={m.id} className={isLow ? 'bg-rose-100/85 text-rose-950' : 'hover:bg-slate-50'}>
+                        <tr
+                          key={m.id}
+                          className={
+                            isLeave
+                              ? 'bg-amber-50/70 text-amber-950'
+                              : isLow
+                              ? 'bg-rose-100/85 text-rose-950'
+                              : 'hover:bg-slate-50'
+                          }
+                        >
                           <td className="py-2.5 px-3">
                             <div className="font-semibold text-slate-800">{ex?.name || m.examName || 'Archived Examination'}</div>
                             <div className="text-[10px] text-slate-400">
@@ -830,25 +841,33 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                           </td>
                           <td className="py-2.5 px-3 font-bold text-slate-900">
                             {m.subjectName}
-                            {isLow && (
+                            {isLeave ? (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                                Leave (Excluded)
+                              </span>
+                            ) : isLow && (
                               <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-200 text-rose-900 text-[9px] font-extrabold">
-                                Below {highlightThreshold}%
+                                {isAbsent ? 'Absent' : `Below ${highlightThreshold}%`}
                               </span>
                             )}
                           </td>
-                          <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
+                          <td className="py-2.5 px-3 text-slate-600">
+                            {isLeave ? <span className="line-through text-slate-400">{m.totalMarks}</span> : m.totalMarks}
+                          </td>
                           <td className="py-2.5 px-3 font-bold text-slate-800">
-                            {m.obtainedMarks ?? 'N/A'}
+                            {isLeave ? 'Leave' : isAbsent ? 'AB (0)' : m.obtainedMarks ?? 'N/A'}
                           </td>
                           <td className="py-2.5 px-3">
                             <span
                               className={`px-2 py-0.5 rounded font-bold ${
-                                isLow
+                                isLeave
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : isLow
                                   ? 'bg-rose-700 text-white'
                                   : 'bg-emerald-100 text-emerald-800'
                               }`}
                             >
-                              {exactPct !== null ? `${exactPct}%` : 'N/A'}
+                              {isLeave ? 'Excluded' : exactPct !== null ? `${exactPct}%` : 'N/A'}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-bold">{m.grade}</td>
@@ -888,13 +907,17 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                     <div className="space-y-1.5 text-slate-700">
                       {records.map((rec) => {
                         const thresh = Math.max(exam.passingPercentage ?? 60, 60);
+                        const isLeave = isMarkLeave(rec);
+                        const isAbsent = isMarkAbsent(rec);
                         const exactPct = getMarkExactPercentage(rec);
-                        const isLow = exactPct !== null && exactPct < thresh;
+                        const isLow = !isLeave && exactPct !== null && exactPct < thresh;
                         return (
                           <div
                             key={rec.id}
                             className={`flex justify-between items-center gap-2 ${
-                              isLow
+                              isLeave
+                                ? 'bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2.5 py-1.5 font-semibold'
+                                : isLow
                                 ? 'bg-rose-100/90 border border-rose-300 text-rose-950 rounded-lg px-2.5 py-1.5 font-semibold'
                                 : 'px-1 py-0.5'
                             }`}
@@ -902,9 +925,12 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                             <span>
                               {rec.subjectName} (Total: {rec.totalMarks})
                             </span>
-                            <span className={`font-bold ${isLow ? 'text-rose-900' : 'text-slate-900'}`}>
-                              {rec.obtainedMarks ?? '-'} / {rec.totalMarks} (
-                              {exactPct !== null ? `${exactPct}%` : '-'} - Grade {rec.grade})
+                            <span className={`font-bold ${isLeave ? 'text-amber-800' : isLow ? 'text-rose-900' : 'text-slate-900'}`}>
+                              {isLeave
+                                ? 'On Leave (Excluded)'
+                                : isAbsent
+                                ? `AB (0) / ${rec.totalMarks} (0% - Absent)`
+                                : `${rec.obtainedMarks ?? '-'} / ${rec.totalMarks} (${exactPct !== null ? `${exactPct}%` : '-'} - Grade ${rec.grade})`}
                             </span>
                           </div>
                         );
@@ -941,13 +967,17 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                     <div className="space-y-1.5 text-slate-700">
                       {records.map((rec) => {
                         const thresh = Math.max(exam.passingPercentage ?? 60, 60);
+                        const isLeave = isMarkLeave(rec);
+                        const isAbsent = isMarkAbsent(rec);
                         const exactPct = getMarkExactPercentage(rec);
-                        const isLow = exactPct !== null && exactPct < thresh;
+                        const isLow = !isLeave && exactPct !== null && exactPct < thresh;
                         return (
                           <div
                             key={rec.id}
                             className={`flex justify-between items-center gap-2 ${
-                              isLow
+                              isLeave
+                                ? 'bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2.5 py-1.5 font-semibold'
+                                : isLow
                                 ? 'bg-rose-100/90 border border-rose-300 text-rose-950 rounded-lg px-2.5 py-1.5 font-semibold'
                                 : 'px-1 py-0.5'
                             }`}
@@ -955,9 +985,12 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                             <span>
                               {rec.subjectName} (Total: {rec.totalMarks})
                             </span>
-                            <span className={`font-bold ${isLow ? 'text-rose-900' : 'text-slate-900'}`}>
-                              {rec.obtainedMarks ?? '-'} / {rec.totalMarks} (
-                              {exactPct !== null ? `${exactPct}%` : '-'} - Grade {rec.grade})
+                            <span className={`font-bold ${isLeave ? 'text-amber-800' : isLow ? 'text-rose-900' : 'text-slate-900'}`}>
+                              {isLeave
+                                ? 'On Leave (Excluded)'
+                                : isAbsent
+                                ? `AB (0) / ${rec.totalMarks} (0% - Absent)`
+                                : `${rec.obtainedMarks ?? '-'} / ${rec.totalMarks} (${exactPct !== null ? `${exactPct}%` : '-'} - Grade ${rec.grade})`}
                             </span>
                           </div>
                         );
@@ -1004,23 +1037,50 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                       const ex = getExamForMark(m.examinationId);
                       const passPct = ex?.passingPercentage ?? 60;
                       const highlightThresh = Math.max(passPct, 60);
+                      const isLeave = isMarkLeave(m);
+                      const isAbsent = isMarkAbsent(m);
                       const exactPct = getMarkExactPercentage(m);
-                      const isLow = exactPct !== null && exactPct < highlightThresh;
+                      const isLow = !isLeave && exactPct !== null && exactPct < highlightThresh;
                       return (
-                        <tr key={m.id} className={isLow ? 'bg-rose-100/85 text-rose-950' : ''}>
+                        <tr
+                          key={m.id}
+                          className={
+                            isLeave
+                              ? 'bg-amber-50/70 text-amber-950'
+                              : isLow
+                              ? 'bg-rose-100/85 text-rose-950'
+                              : ''
+                          }
+                        >
                           <td className="py-2.5 px-3 text-slate-600">{ex?.name || 'Mid-Term'}</td>
                           <td className="py-2.5 px-3 font-bold text-slate-900">{m.subjectName}</td>
-                          <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
-                          <td className="py-2.5 px-3 font-bold text-slate-800">{m.obtainedMarks ?? '-'}</td>
+                          <td className="py-2.5 px-3 text-slate-600">
+                            {isLeave ? <span className="line-through text-slate-400">{m.totalMarks}</span> : m.totalMarks}
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-slate-800">
+                            {isLeave ? 'Leave' : isAbsent ? 'AB (0)' : m.obtainedMarks ?? '-'}
+                          </td>
                           <td className="py-2.5 px-3">
-                            <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-700 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
-                              {exactPct !== null ? `${exactPct}%` : '-'}
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold ${
+                                isLeave
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : isLow
+                                  ? 'bg-rose-700 text-white'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {isLeave ? 'Excluded' : exactPct !== null ? `${exactPct}%` : '-'}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-bold">{m.grade}</td>
                           <td className="py-2.5 px-3">
-                            {exactPct === null ? (
+                            {isLeave ? (
+                              <span className="text-amber-700 font-semibold">On Leave (Excluded)</span>
+                            ) : exactPct === null ? (
                               <span className="text-slate-400 font-semibold">Pending</span>
+                            ) : isAbsent ? (
+                              <span className="text-rose-800 font-bold">Absent (0 Counted)</span>
                             ) : isLow ? (
                               <span className="text-rose-800 font-bold">Needs Improvement (&lt;{highlightThresh}%)</span>
                             ) : (
@@ -1073,23 +1133,50 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                         const ex = getExamForMark(m.examinationId);
                         const passPct = ex?.passingPercentage ?? 60;
                         const highlightThresh = Math.max(passPct, 60);
+                        const isLeave = isMarkLeave(m);
+                        const isAbsent = isMarkAbsent(m);
                         const exactPct = getMarkExactPercentage(m);
-                        const isLow = exactPct !== null && exactPct < highlightThresh;
+                        const isLow = !isLeave && exactPct !== null && exactPct < highlightThresh;
                         return (
-                          <tr key={m.id} className={isLow ? 'bg-rose-100/85 text-rose-950' : ''}>
+                          <tr
+                            key={m.id}
+                            className={
+                              isLeave
+                                ? 'bg-amber-50/70 text-amber-950'
+                                : isLow
+                                ? 'bg-rose-100/85 text-rose-950'
+                                : ''
+                            }
+                          >
                             <td className="py-2.5 px-3 text-slate-600">{ex?.name || 'Exam'}</td>
                             <td className="py-2.5 px-3 font-bold text-slate-900">{m.subjectName}</td>
-                            <td className="py-2.5 px-3 text-slate-600">{m.totalMarks}</td>
-                            <td className="py-2.5 px-3 font-bold text-slate-800">{m.obtainedMarks ?? '-'}</td>
+                            <td className="py-2.5 px-3 text-slate-600">
+                              {isLeave ? <span className="line-through text-slate-400">{m.totalMarks}</span> : m.totalMarks}
+                            </td>
+                            <td className="py-2.5 px-3 font-bold text-slate-800">
+                              {isLeave ? 'Leave' : isAbsent ? 'AB (0)' : m.obtainedMarks ?? '-'}
+                            </td>
                             <td className="py-2.5 px-3">
-                              <span className={`px-2 py-0.5 rounded font-bold ${isLow ? 'bg-rose-700 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
-                                {exactPct !== null ? `${exactPct}%` : '-'}
+                              <span
+                                className={`px-2 py-0.5 rounded font-bold ${
+                                  isLeave
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : isLow
+                                    ? 'bg-rose-700 text-white'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {isLeave ? 'Excluded' : exactPct !== null ? `${exactPct}%` : '-'}
                               </span>
                             </td>
                             <td className="py-2.5 px-3 font-bold">{m.grade}</td>
                             <td className="py-2.5 px-3">
-                              {exactPct === null ? (
+                              {isLeave ? (
+                                <span className="text-amber-700 font-semibold">On Leave (Excluded)</span>
+                              ) : exactPct === null ? (
                                 <span className="text-slate-400 font-semibold">Pending</span>
+                              ) : isAbsent ? (
+                                <span className="text-rose-800 font-bold">Absent (0 Counted)</span>
                               ) : isLow ? (
                                 <span className="text-rose-800 font-bold">Needs Improvement (&lt;{highlightThresh}%)</span>
                               ) : (
@@ -1394,6 +1481,7 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
             </h3>
             {(() => {
               const lowAlertMarks = marks.filter((m) => {
+                if (isMarkLeave(m)) return false;
                 const exactPct = getMarkExactPercentage(m);
                 return exactPct !== null && exactPct < 60;
               });
@@ -1405,14 +1493,21 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                 <div className="space-y-3">
                   {lowAlertMarks.map((m) => {
                     const exactPct = getMarkExactPercentage(m);
+                    const isAbsent = isMarkAbsent(m);
                     return (
                       <div key={m.id} className="p-4 rounded-xl border-2 border-rose-300 bg-rose-50/70 text-xs space-y-2">
                         <div className="flex justify-between items-center font-bold text-rose-950">
-                          <span>Low Marks Alert: {m.subjectName}</span>
-                          <span className="bg-rose-600 text-white px-2 py-0.5 rounded text-[11px]">{exactPct}%</span>
+                          <span>
+                            {isAbsent ? `Absent in Exam: ${m.subjectName}` : `Low Marks Alert: ${m.subjectName}`}
+                          </span>
+                          <span className="bg-rose-600 text-white px-2 py-0.5 rounded text-[11px]">
+                            {isAbsent ? 'AB (0%)' : `${exactPct}%`}
+                          </span>
                         </div>
                         <p className="text-rose-900">
-                          Obtained {m.obtainedMarks} out of {m.totalMarks}. Student needs immediate tutoring support and remedial practice in this subject.
+                          {isAbsent
+                            ? `Marked Absent (0 out of ${m.totalMarks} counted in total). Follow-up assessment recommended.`
+                            : `Obtained ${m.obtainedMarks} out of ${m.totalMarks}. Student needs immediate tutoring support and remedial practice in this subject.`}
                         </p>
                         <div className="text-[11px] text-slate-600 pt-1">
                           Subject Specialist: <strong>{m.teacherName}</strong> • Date Recorded: {m.date}

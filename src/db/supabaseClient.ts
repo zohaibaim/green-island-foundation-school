@@ -1447,6 +1447,14 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
       const localMarkById = new Map(existingLocalMarks.map((lm) => [lm.id, lm]));
       const mappedMarks: StudentMarkRecord[] = marksRes.data.map((m: any) => {
         const localPrev = localMarkById.get(m.id);
+        const gradeStr = String(m.grade || '').trim();
+        const derivedStatus: StudentMarkRecord['attendanceStatus'] = /^(leave|lv)$/i.test(gradeStr)
+          ? 'Leave'
+          : /^(absent|ab)$/i.test(gradeStr)
+          ? 'Absent'
+          : m.obtained_marks !== null && m.obtained_marks !== undefined
+          ? 'Present'
+          : localPrev?.attendanceStatus;
         return {
           id: m.id,
           examinationId: m.examination_id || localPrev?.examinationId || `archived-${m.date || 'exam'}`,
@@ -1459,9 +1467,20 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
           sectionId: m.section_id,
           subjectName: m.subject_name,
           totalMarks: Number(m.total_marks) || 100,
-          obtainedMarks: m.obtained_marks !== null && m.obtained_marks !== undefined ? Number(m.obtained_marks) : null,
-          percentage: m.percentage !== null && m.percentage !== undefined ? Number(m.percentage) : null,
+          obtainedMarks:
+            derivedStatus === 'Leave'
+              ? null
+              : m.obtained_marks !== null && m.obtained_marks !== undefined
+              ? Number(m.obtained_marks)
+              : null,
+          percentage:
+            derivedStatus === 'Leave'
+              ? null
+              : m.percentage !== null && m.percentage !== undefined
+              ? Number(m.percentage)
+              : null,
           grade: m.grade || 'N/A',
+          attendanceStatus: derivedStatus,
           remarks: m.remarks || undefined,
           teacherId: m.teacher_id || 'staff',
           teacherName: m.teacher_name || 'Teacher',

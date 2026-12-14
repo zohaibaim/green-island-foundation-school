@@ -38,8 +38,8 @@ export const HygieneUniformManager: React.FC<{ onSelectStudent: (id: string) => 
 }) => {
   const { currentUser, canMarkAttendance } = useAuth();
   const [students, setStudents] = useState<Student[]>(() => StorageService.getStudents());
-  const classes = StorageService.getClasses();
   const [cloudHygTick, setCloudHygTick] = useState(0);
+  const classes = useMemo(() => StorageService.getClasses(), [cloudHygTick]);
   const isDirtyRef = React.useRef(false);
 
   useEffect(() => {
@@ -214,9 +214,9 @@ export const HygieneUniformManager: React.FC<{ onSelectStudent: (id: string) => 
   const handleSave = () => {
     if (!isEditable) return;
     if (activeSubTab === 'hygiene') {
-      targetStudents.forEach((std) => {
+      const records = targetStudents.map((std) => {
         const item = hygieneForm[std.id] || DEFAULT_HYGIENE;
-        StorageService.saveHealthRecord({
+        return {
           studentId: std.id,
           date: selectedDate,
           nailsTrimmed: item.nails,
@@ -226,13 +226,14 @@ export const HygieneUniformManager: React.FC<{ onSelectStudent: (id: string) => 
           generalHygiene: item.cleanliness,
           remarks: item.remarks,
           teacherName: currentUser?.name || 'Class Teacher',
-        });
+        };
       });
+      StorageService.saveBulkHealthRecords(records);
       setSaveMsg(`✓ Personal Hygiene inspection recorded successfully for ${targetStudents.length} students on ${selectedDate}!`);
     } else {
-      targetStudents.forEach((std) => {
+      const records = targetStudents.map((std) => {
         const item = uniformForm[std.id] || DEFAULT_UNIFORM;
-        StorageService.saveUniformRecord({
+        return {
           studentId: std.id,
           date: selectedDate,
           properUniform: item.properUniform,
@@ -245,8 +246,9 @@ export const HygieneUniformManager: React.FC<{ onSelectStudent: (id: string) => 
           overallAppearance: item.properUniform,
           remarks: item.remarks,
           teacherName: currentUser?.name || 'Class Teacher',
-        });
+        };
       });
+      StorageService.saveBulkUniformRecords(records);
       setSaveMsg(`✓ School Uniform & Grooming inspection recorded successfully for ${targetStudents.length} students on ${selectedDate}!`);
     }
     isDirtyRef.current = false;

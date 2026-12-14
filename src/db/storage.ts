@@ -18,7 +18,7 @@ import {
   StudentAlert,
   AlertSeverity,
 } from '../types';
-import { getMarkExactPercentage } from '../utils/examExcelUtils';
+import { getMarkExactPercentage, isMarkAbsent, isMarkLeave } from '../utils/examExcelUtils';
 import {
   syncProfileToSupabase,
   deleteProfileFromSupabase,
@@ -509,6 +509,7 @@ export class StorageService {
 
     this.saveAttendance(updated);
     syncAttendanceToSupabase(updated).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.ATTENDANCE]);
     return updated;
   }
 
@@ -547,6 +548,41 @@ export class StorageService {
     return savedRec;
   }
 
+  static saveBulkMonitoring(records: Omit<DailySubjectMonitoring, 'id' | 'createdAt'>[]): void {
+    if (records.length === 0) return;
+    const current = this.getMonitoring();
+    const indexByKey = new Map<string, number>();
+    current.forEach((m, idx) => {
+      indexByKey.set(`${m.studentId}|${m.date}|${m.subjectName}`, idx);
+    });
+    const toSync: DailySubjectMonitoring[] = [];
+    const nowIso = new Date().toISOString();
+
+    records.forEach((record) => {
+      const key = `${record.studentId}|${record.date}|${record.subjectName}`;
+      const existingIdx = indexByKey.get(key);
+      const savedRec: DailySubjectMonitoring = {
+        ...record,
+        id:
+          existingIdx !== undefined
+            ? current[existingIdx].id
+            : 'mon-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
+        createdAt: existingIdx !== undefined ? current[existingIdx].createdAt : nowIso,
+      };
+      if (existingIdx !== undefined) {
+        current[existingIdx] = savedRec;
+      } else {
+        indexByKey.set(key, current.length);
+        current.push(savedRec);
+      }
+      toSync.push(savedRec);
+    });
+
+    this.saveMonitoring(current);
+    syncDailyMonitoringToSupabase(toSync).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.MONITORING]);
+  }
+
   // Complaints
   static getComplaints(): StudentComplaint[] {
     return loadItem<StudentComplaint[]>(STORAGE_KEYS.COMPLAINTS, INITIAL_COMPLAINTS);
@@ -568,6 +604,7 @@ export class StorageService {
     current.push(newComplaint);
     saveItem(STORAGE_KEYS.COMPLAINTS, current);
     syncComplaintsToSupabase([newComplaint]).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.COMPLAINTS]);
     return newComplaint;
   }
 
@@ -582,6 +619,7 @@ export class StorageService {
     };
     saveItem(STORAGE_KEYS.COMPLAINTS, current);
     syncComplaintsToSupabase([current[idx]]).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.COMPLAINTS]);
     return current[idx];
   }
 
@@ -738,6 +776,37 @@ export class StorageService {
     return savedRec;
   }
 
+  static saveBulkHealthRecords(records: Omit<HealthAndHygieneRecord, 'id'>[]): void {
+    if (records.length === 0) return;
+    const current = this.getHealthRecords();
+    const indexByKey = new Map<string, number>();
+    current.forEach((h, idx) => indexByKey.set(`${h.studentId}|${h.date}`, idx));
+    const toSync: HealthAndHygieneRecord[] = [];
+
+    records.forEach((record) => {
+      const key = `${record.studentId}|${record.date}`;
+      const existingIdx = indexByKey.get(key);
+      const savedRec: HealthAndHygieneRecord = {
+        ...record,
+        id:
+          existingIdx !== undefined
+            ? current[existingIdx].id
+            : 'hlth-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
+      };
+      if (existingIdx !== undefined) {
+        current[existingIdx] = savedRec;
+      } else {
+        indexByKey.set(key, current.length);
+        current.push(savedRec);
+      }
+      toSync.push(savedRec);
+    });
+
+    saveItem(STORAGE_KEYS.HEALTH, current);
+    syncHealthRecordsToSupabase(toSync).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.HEALTH]);
+  }
+
   // Uniform
   static getUniformRecords(): UniformRecord[] {
     return loadItem<UniformRecord[]>(STORAGE_KEYS.UNIFORM, INITIAL_UNIFORM);
@@ -760,6 +829,37 @@ export class StorageService {
     saveItem(STORAGE_KEYS.UNIFORM, current);
     syncUniformRecordsToSupabase([savedRec]).catch(() => {});
     return savedRec;
+  }
+
+  static saveBulkUniformRecords(records: Omit<UniformRecord, 'id'>[]): void {
+    if (records.length === 0) return;
+    const current = this.getUniformRecords();
+    const indexByKey = new Map<string, number>();
+    current.forEach((u, idx) => indexByKey.set(`${u.studentId}|${u.date}`, idx));
+    const toSync: UniformRecord[] = [];
+
+    records.forEach((record) => {
+      const key = `${record.studentId}|${record.date}`;
+      const existingIdx = indexByKey.get(key);
+      const savedRec: UniformRecord = {
+        ...record,
+        id:
+          existingIdx !== undefined
+            ? current[existingIdx].id
+            : 'uni-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
+      };
+      if (existingIdx !== undefined) {
+        current[existingIdx] = savedRec;
+      } else {
+        indexByKey.set(key, current.length);
+        current.push(savedRec);
+      }
+      toSync.push(savedRec);
+    });
+
+    saveItem(STORAGE_KEYS.UNIFORM, current);
+    syncUniformRecordsToSupabase(toSync).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.UNIFORM]);
   }
 
   // Teacher Observations
@@ -848,6 +948,199 @@ export class StorageService {
   // CENTRALIZED AUTOMATIC ALERT ENGINE
   // (Sections 9.1, 10.2, 11.1, 12.1, 13, 26)
   // ==========================================
+  private static buildAlertsForStudent(
+    student: Student,
+    studentMarks: StudentMarkRecord[],
+    studentAttRaw: AttendanceRecord[],
+    studentMon: DailySubjectMonitoring[],
+    studentComps: StudentComplaint[],
+    relatedMeeting: ParentMeeting | undefined,
+    examsById: Map<string, Examination>,
+    thresholds: {
+      lowMarksThresh: number;
+      missingNotebookThresh: number;
+      consecutiveAbsenceThresh: number;
+      complaintThresh: number;
+    }
+  ): StudentAlert[] {
+    const { lowMarksThresh, missingNotebookThresh, consecutiveAbsenceThresh, complaintThresh } = thresholds;
+    const studentAlerts: StudentAlert[] = [];
+
+    // 1. ACADEMIC LOW MARKS ALERT (RED ALERT)
+    studentMarks.forEach((m) => {
+      if (isMarkLeave(m)) return;
+      const examDef = examsById.get(m.examinationId);
+      const effectiveThresh = examDef?.passingPercentage ?? lowMarksThresh;
+      const exactPct = getMarkExactPercentage(m);
+      const isAbsent = isMarkAbsent(m);
+      if ((isAbsent || m.obtainedMarks !== null) && exactPct !== null && exactPct < effectiveThresh) {
+        studentAlerts.push({
+          id: `alert-marks-${m.id}`,
+          studentId: student.id,
+          studentName: student.name,
+          rollNo: student.rollNo,
+          className: student.className,
+          sectionName: student.sectionName,
+          parentContact: student.parentContact,
+          severity: 'RED',
+          category: 'Low Marks (<60%)',
+          title: isAbsent
+            ? `Absent in ${m.subjectName} (0% Counted)`
+            : `Low Marks in ${m.subjectName} (${exactPct}%)`,
+          description: isAbsent
+            ? `Marked Absent in ${m.subjectName} (0/${m.totalMarks} counted in total). Below passing threshold of ${effectiveThresh}%.`
+            : `Obtained ${m.obtainedMarks}/${m.totalMarks} (${exactPct}%) in ${m.subjectName}. Below passing threshold of ${effectiveThresh}%. Immediate academic support recommended.`,
+          triggerDate: m.date,
+          relatedSubject: m.subjectName,
+          status: relatedMeeting ? 'Meeting Scheduled' : 'Active',
+          parentContacted: Boolean(relatedMeeting),
+          parentMeetingDate: relatedMeeting?.meetingDate,
+          responsibleTeacher: m.teacherName || 'Subject Teacher',
+        });
+      }
+    });
+
+    // 2. CONSECUTIVE ABSENCE ALERT (ORANGE ALERT) — ISO YYYY-MM-DD strings sort cleanly without new Date()
+    const studentAtt = [...studentAttRaw].sort((a, b) => b.date.localeCompare(a.date));
+
+    let consecutiveUnexplainedAbsences = 0;
+    let firstAbsendDate = '';
+    for (const rec of studentAtt) {
+      if (rec.status === 'Absent') {
+        consecutiveUnexplainedAbsences++;
+        firstAbsendDate = rec.date;
+      } else if (rec.status === 'Present' || rec.status === 'Late' || rec.status === 'Half Day') {
+        break;
+      }
+    }
+
+    if (consecutiveUnexplainedAbsences >= consecutiveAbsenceThresh) {
+      studentAlerts.push({
+        id: `alert-att-${student.id}`,
+        studentId: student.id,
+        studentName: student.name,
+        rollNo: student.rollNo,
+        className: student.className,
+        sectionName: student.sectionName,
+        parentContact: student.parentContact,
+        severity: 'ORANGE',
+        category: 'Consecutive Absence',
+        title: `Consecutive Absence (${consecutiveUnexplainedAbsences} Days)`,
+        description: `Absent for ${consecutiveUnexplainedAbsences} consecutive working days starting from ${firstAbsendDate}. Urgent parent contact required.`,
+        triggerDate: firstAbsendDate || new Date().toISOString().split('T')[0],
+        relatedCount: consecutiveUnexplainedAbsences,
+        status: 'Active',
+        parentContacted: false,
+        responsibleTeacher: 'Class Teacher',
+      });
+    }
+
+    // 3. REPEATED MISSING NOTEBOOK OR BOOK ALERT (ORANGE ALERT)
+    const subjectNotebookCounts: Record<string, { count: number; dates: string[]; teacher: string }> = {};
+    const subjectBookCounts: Record<string, { count: number; dates: string[]; teacher: string }> = {};
+
+    studentMon.forEach((item) => {
+      if (item.notebookBrought === 'No') {
+        if (!subjectNotebookCounts[item.subjectName]) {
+          subjectNotebookCounts[item.subjectName] = { count: 0, dates: [], teacher: item.teacherName };
+        }
+        subjectNotebookCounts[item.subjectName].count++;
+        subjectNotebookCounts[item.subjectName].dates.push(item.date);
+      }
+      if (item.textbookBrought === 'No') {
+        if (!subjectBookCounts[item.subjectName]) {
+          subjectBookCounts[item.subjectName] = { count: 0, dates: [], teacher: item.teacherName };
+        }
+        subjectBookCounts[item.subjectName].count++;
+        subjectBookCounts[item.subjectName].dates.push(item.date);
+      }
+    });
+
+    Object.entries(subjectNotebookCounts).forEach(([subj, data]) => {
+      if (data.count >= missingNotebookThresh) {
+        studentAlerts.push({
+          id: `alert-nb-${student.id}-${subj}`,
+          studentId: student.id,
+          studentName: student.name,
+          rollNo: student.rollNo,
+          className: student.className,
+          sectionName: student.sectionName,
+          parentContact: student.parentContact,
+          severity: 'ORANGE',
+          category: 'Repeated Missing Notebook',
+          title: `Repeated Missing Notebook: ${subj} (${data.count}x)`,
+          description: `Failed to bring required ${subj} notebook ${data.count} times this school period (Dates: ${data.dates.join(', ')}). Parent attention required.`,
+          triggerDate: data.dates[data.dates.length - 1],
+          relatedSubject: subj,
+          relatedCount: data.count,
+          status: 'Active',
+          parentContacted: false,
+          responsibleTeacher: data.teacher,
+        });
+      }
+    });
+
+    Object.entries(subjectBookCounts).forEach(([subj, data]) => {
+      if (data.count >= missingNotebookThresh) {
+        studentAlerts.push({
+          id: `alert-bk-${student.id}-${subj}`,
+          studentId: student.id,
+          studentName: student.name,
+          rollNo: student.rollNo,
+          className: student.className,
+          sectionName: student.sectionName,
+          parentContact: student.parentContact,
+          severity: 'ORANGE',
+          category: 'Repeated Missing Textbook',
+          title: `Repeated Missing Textbook: ${subj} (${data.count}x)`,
+          description: `Failed to bring compulsory ${subj} textbook ${data.count} times. Parent follow-up advised.`,
+          triggerDate: data.dates[data.dates.length - 1],
+          relatedSubject: subj,
+          relatedCount: data.count,
+          status: 'Active',
+          parentContacted: false,
+          responsibleTeacher: data.teacher,
+        });
+      }
+    });
+
+    // 4. REPEATED COMPLAINTS IN SAME CATEGORY (RED ALERT)
+    const categoryCounts: Record<string, { count: number; complaints: StudentComplaint[] }> = {};
+    studentComps.forEach((c) => {
+      if (!categoryCounts[c.category]) {
+        categoryCounts[c.category] = { count: 0, complaints: [] };
+      }
+      categoryCounts[c.category].count++;
+      categoryCounts[c.category].complaints.push(c);
+    });
+
+    Object.entries(categoryCounts).forEach(([category, data]) => {
+      if (data.count >= complaintThresh) {
+        const dates = data.complaints.map((c) => c.date).join(', ');
+        studentAlerts.push({
+          id: `alert-cmp-${student.id}-${category}`,
+          studentId: student.id,
+          studentName: student.name,
+          rollNo: student.rollNo,
+          className: student.className,
+          sectionName: student.sectionName,
+          parentContact: student.parentContact,
+          severity: 'RED',
+          category: 'Repeated Complaints',
+          title: `3 Repeated Complaints: ${category}`,
+          description: `Accumulated ${data.count} disciplinary complaints in "${category}" (Logged dates: ${dates}). Formal parent meeting recommended.`,
+          triggerDate: data.complaints[data.complaints.length - 1].date,
+          relatedCount: data.count,
+          status: 'Active',
+          parentContacted: data.complaints.some((c) => c.parentContacted),
+          responsibleTeacher: data.complaints[data.complaints.length - 1].reportingTeacherName,
+        });
+      }
+    });
+
+    return studentAlerts;
+  }
+
   static computeAllStudentAlerts(): Map<string, StudentAlert[]> {
     const settings = this.getSettings();
     const students = this.getStudents();
@@ -856,209 +1149,104 @@ export class StorageService {
     const monitoring = this.getMonitoring();
     const complaints = this.getComplaints();
     const parentMeetings = this.getParentMeetings();
+    const examsList = this.getExaminations();
 
-    const lowMarksThresh = settings.lowMarksThreshold || 60;
-    const missingNotebookThresh = settings.repeatedMissingNotebookThreshold || 3;
-    const consecutiveAbsenceThresh = settings.consecutiveAbsenceThreshold || 2;
-    const complaintThresh = settings.repeatedComplaintThreshold || 3;
+    const thresholds = {
+      lowMarksThresh: settings.lowMarksThreshold || 60,
+      missingNotebookThresh: settings.repeatedMissingNotebookThreshold || 3,
+      consecutiveAbsenceThresh: settings.consecutiveAbsenceThreshold || 2,
+      complaintThresh: settings.repeatedComplaintThreshold || 3,
+    };
+
+    const examsById = new Map(examsList.map((e) => [e.id, e]));
+    const meetingByStudent = new Map<string, ParentMeeting>();
+    parentMeetings.forEach((pm) => {
+      if (!meetingByStudent.has(pm.studentId)) meetingByStudent.set(pm.studentId, pm);
+    });
+
+    const marksByStudent = new Map<string, StudentMarkRecord[]>();
+    marks.forEach((m) => {
+      let arr = marksByStudent.get(m.studentId);
+      if (!arr) {
+        arr = [];
+        marksByStudent.set(m.studentId, arr);
+      }
+      arr.push(m);
+    });
+
+    const attByStudent = new Map<string, AttendanceRecord[]>();
+    attendance.forEach((a) => {
+      let arr = attByStudent.get(a.studentId);
+      if (!arr) {
+        arr = [];
+        attByStudent.set(a.studentId, arr);
+      }
+      arr.push(a);
+    });
+
+    const monByStudent = new Map<string, DailySubjectMonitoring[]>();
+    monitoring.forEach((m) => {
+      let arr = monByStudent.get(m.studentId);
+      if (!arr) {
+        arr = [];
+        monByStudent.set(m.studentId, arr);
+      }
+      arr.push(m);
+    });
+
+    const cmpByStudent = new Map<string, StudentComplaint[]>();
+    complaints.forEach((c) => {
+      let arr = cmpByStudent.get(c.studentId);
+      if (!arr) {
+        arr = [];
+        cmpByStudent.set(c.studentId, arr);
+      }
+      arr.push(c);
+    });
 
     const alertsMap = new Map<string, StudentAlert[]>();
-
     students.forEach((student) => {
-      const studentAlerts: StudentAlert[] = [];
-
-      // 1. ACADEMIC LOW MARKS ALERT (RED ALERT)
-      const examsList = this.getExaminations();
-      const studentMarks = marks.filter((m) => m.studentId === student.id);
-      studentMarks.forEach((m) => {
-        const examDef = examsList.find((ex) => ex.id === m.examinationId);
-        const effectiveThresh = examDef?.passingPercentage ?? lowMarksThresh;
-        const exactPct = getMarkExactPercentage(m);
-        if (m.obtainedMarks !== null && exactPct !== null && exactPct < effectiveThresh) {
-          const relatedMeeting = parentMeetings.find((pm) => pm.studentId === student.id);
-          studentAlerts.push({
-            id: `alert-marks-${m.id}`,
-            studentId: student.id,
-            studentName: student.name,
-            rollNo: student.rollNo,
-            className: student.className,
-            sectionName: student.sectionName,
-            parentContact: student.parentContact,
-            severity: 'RED',
-            category: 'Low Marks (<60%)',
-            title: `Low Marks in ${m.subjectName} (${exactPct}%)`,
-            description: `Obtained ${m.obtainedMarks}/${m.totalMarks} (${exactPct}%) in ${m.subjectName}. Below passing threshold of ${effectiveThresh}%. Immediate academic support recommended.`,
-            triggerDate: m.date,
-            relatedSubject: m.subjectName,
-            status: relatedMeeting ? 'Meeting Scheduled' : 'Active',
-            parentContacted: Boolean(relatedMeeting),
-            parentMeetingDate: relatedMeeting?.meetingDate,
-            responsibleTeacher: m.teacherName || 'Subject Teacher',
-          });
-        }
-      });
-
-      // 2. CONSECUTIVE ABSENCE ALERT (ORANGE ALERT)
-      // Filter student attendance, sort descending by date
-      const studentAtt = attendance
-        .filter((a) => a.studentId === student.id)
-        .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-      let consecutiveUnexplainedAbsences = 0;
-      let firstAbsendDate = '';
-      for (const rec of studentAtt) {
-        if (rec.status === 'Absent') {
-          consecutiveUnexplainedAbsences++;
-          firstAbsendDate = rec.date;
-        } else if (rec.status === 'Present' || rec.status === 'Late' || rec.status === 'Half Day') {
-          // Break on attended days
-          break;
-        }
-        // If leave, don't count as unexplained, but don't penalize as consecutive unexcused
-      }
-
-      if (consecutiveUnexplainedAbsences >= consecutiveAbsenceThresh) {
-        studentAlerts.push({
-          id: `alert-att-${student.id}`,
-          studentId: student.id,
-          studentName: student.name,
-          rollNo: student.rollNo,
-          className: student.className,
-          sectionName: student.sectionName,
-          parentContact: student.parentContact,
-          severity: 'ORANGE',
-          category: 'Consecutive Absence',
-          title: `Consecutive Absence (${consecutiveUnexplainedAbsences} Days)`,
-          description: `Absent for ${consecutiveUnexplainedAbsences} consecutive working days starting from ${firstAbsendDate}. Urgent parent contact required.`,
-          triggerDate: firstAbsendDate || new Date().toISOString().split('T')[0],
-          relatedCount: consecutiveUnexplainedAbsences,
-          status: 'Active',
-          parentContacted: false,
-          responsibleTeacher: 'Class Teacher',
-        });
-      }
-
-      // 3. REPEATED MISSING NOTEBOOK OR BOOK ALERT (ORANGE ALERT)
-      // Group by subject and check weekly count of missing notebook/book
-      const studentMon = monitoring.filter((m) => m.studentId === student.id);
-      const subjectNotebookCounts: Record<string, { count: number; dates: string[]; teacher: string }> = {};
-      const subjectBookCounts: Record<string, { count: number; dates: string[]; teacher: string }> = {};
-
-      studentMon.forEach((item) => {
-        // Missing notebook
-        if (item.notebookBrought === 'No') {
-          if (!subjectNotebookCounts[item.subjectName]) {
-            subjectNotebookCounts[item.subjectName] = { count: 0, dates: [], teacher: item.teacherName };
-          }
-          subjectNotebookCounts[item.subjectName].count++;
-          subjectNotebookCounts[item.subjectName].dates.push(item.date);
-        }
-        // Missing textbook
-        if (item.textbookBrought === 'No') {
-          if (!subjectBookCounts[item.subjectName]) {
-            subjectBookCounts[item.subjectName] = { count: 0, dates: [], teacher: item.teacherName };
-          }
-          subjectBookCounts[item.subjectName].count++;
-          subjectBookCounts[item.subjectName].dates.push(item.date);
-        }
-      });
-
-      // Notebook check
-      Object.entries(subjectNotebookCounts).forEach(([subj, data]) => {
-        if (data.count >= missingNotebookThresh) {
-          studentAlerts.push({
-            id: `alert-nb-${student.id}-${subj}`,
-            studentId: student.id,
-            studentName: student.name,
-            rollNo: student.rollNo,
-            className: student.className,
-            sectionName: student.sectionName,
-            parentContact: student.parentContact,
-            severity: 'ORANGE',
-            category: 'Repeated Missing Notebook',
-            title: `Repeated Missing Notebook: ${subj} (${data.count}x)`,
-            description: `Failed to bring required ${subj} notebook ${data.count} times this school period (Dates: ${data.dates.join(', ')}). Parent attention required.`,
-            triggerDate: data.dates[data.dates.length - 1],
-            relatedSubject: subj,
-            relatedCount: data.count,
-            status: 'Active',
-            parentContacted: false,
-            responsibleTeacher: data.teacher,
-          });
-        }
-      });
-
-      // Textbook check
-      Object.entries(subjectBookCounts).forEach(([subj, data]) => {
-        if (data.count >= missingNotebookThresh) {
-          studentAlerts.push({
-            id: `alert-bk-${student.id}-${subj}`,
-            studentId: student.id,
-            studentName: student.name,
-            rollNo: student.rollNo,
-            className: student.className,
-            sectionName: student.sectionName,
-            parentContact: student.parentContact,
-            severity: 'ORANGE',
-            category: 'Repeated Missing Textbook',
-            title: `Repeated Missing Textbook: ${subj} (${data.count}x)`,
-            description: `Failed to bring compulsory ${subj} textbook ${data.count} times. Parent follow-up advised.`,
-            triggerDate: data.dates[data.dates.length - 1],
-            relatedSubject: subj,
-            relatedCount: data.count,
-            status: 'Active',
-            parentContacted: false,
-            responsibleTeacher: data.teacher,
-          });
-        }
-      });
-
-      // 4. REPEATED COMPLAINTS IN SAME CATEGORY (RED ALERT)
-      const studentComps = complaints.filter((c) => c.studentId === student.id);
-      const categoryCounts: Record<string, { count: number; complaints: StudentComplaint[] }> = {};
-
-      studentComps.forEach((c) => {
-        if (!categoryCounts[c.category]) {
-          categoryCounts[c.category] = { count: 0, complaints: [] };
-        }
-        categoryCounts[c.category].count++;
-        categoryCounts[c.category].complaints.push(c);
-      });
-
-      Object.entries(categoryCounts).forEach(([category, data]) => {
-        if (data.count >= complaintThresh) {
-          const dates = data.complaints.map((c) => c.date).join(', ');
-          studentAlerts.push({
-            id: `alert-cmp-${student.id}-${category}`,
-            studentId: student.id,
-            studentName: student.name,
-            rollNo: student.rollNo,
-            className: student.className,
-            sectionName: student.sectionName,
-            parentContact: student.parentContact,
-            severity: 'RED',
-            category: 'Repeated Complaints',
-            title: `3 Repeated Complaints: ${category}`,
-            description: `Accumulated ${data.count} disciplinary complaints in "${category}" (Logged dates: ${dates}). Formal parent meeting recommended.`,
-            triggerDate: data.complaints[data.complaints.length - 1].date,
-            relatedCount: data.count,
-            status: 'Active',
-            parentContacted: data.complaints.some((c) => c.parentContacted),
-            responsibleTeacher: data.complaints[data.complaints.length - 1].reportingTeacherName,
-          });
-        }
-      });
-
-      alertsMap.set(student.id, studentAlerts);
+      alertsMap.set(
+        student.id,
+        this.buildAlertsForStudent(
+          student,
+          marksByStudent.get(student.id) || [],
+          attByStudent.get(student.id) || [],
+          monByStudent.get(student.id) || [],
+          cmpByStudent.get(student.id) || [],
+          meetingByStudent.get(student.id),
+          examsById,
+          thresholds
+        )
+      );
     });
 
     return alertsMap;
   }
 
-  // Get active alerts for specific student
+  // Get active alerts for specific student (O(N) single-student scan instead of computing whole school)
   static getStudentAlerts(studentId: string): StudentAlert[] {
-    const alertsMap = this.computeAllStudentAlerts();
-    return alertsMap.get(studentId) || [];
+    if (!studentId) return [];
+    const student = this.getStudents().find((s) => s.id === studentId);
+    if (!student) return [];
+    const settings = this.getSettings();
+    const examsById = new Map(this.getExaminations().map((e) => [e.id, e]));
+    const thresholds = {
+      lowMarksThresh: settings.lowMarksThreshold || 60,
+      missingNotebookThresh: settings.repeatedMissingNotebookThreshold || 3,
+      consecutiveAbsenceThresh: settings.consecutiveAbsenceThreshold || 2,
+      complaintThresh: settings.repeatedComplaintThreshold || 3,
+    };
+    return this.buildAlertsForStudent(
+      student,
+      this.getMarks().filter((m) => m.studentId === studentId),
+      this.getAttendance().filter((a) => a.studentId === studentId),
+      this.getMonitoring().filter((m) => m.studentId === studentId),
+      this.getComplaints().filter((c) => c.studentId === studentId),
+      this.getParentMeetings().find((pm) => pm.studentId === studentId),
+      examsById,
+      thresholds
+    );
   }
 
   // Get student overall severity

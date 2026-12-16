@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { StorageService } from '../../db/storage';
 import { useAuth } from '../../context/AuthContext';
+import { useCloudSync } from '../../hooks/useCloudSync';
+import { PORTAL_STORAGE_KEYS } from '../../db/supabaseClient';
 import { Student } from '../../types';
 import {
   FileSpreadsheet,
@@ -30,6 +32,7 @@ import {
   parseMultipleExamMarksFiles,
   ParsedExamWorkbookResult,
   getMarkExactPercentage,
+  normalizeSectionCode,
 } from '../../utils/examExcelUtils';
 
 type StudentPayload = Omit<Student, 'id' | 'createdAt' | 'updatedAt'>;
@@ -53,7 +56,23 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
   onNavigateToStudent,
 }) => {
   const { currentUser, currentRole, canEnterMarksForSubject, canBulkUploadExamMarks } = useAuth();
-  const classes = StorageService.getClasses();
+  const [syncTick, setSyncTick] = useState(0);
+  useCloudSync((keys) => {
+    if (
+      keys.length === 0 ||
+      keys.some((k) =>
+        [
+          PORTAL_STORAGE_KEYS.CLASSES,
+          PORTAL_STORAGE_KEYS.EXAMINATIONS,
+          PORTAL_STORAGE_KEYS.STUDENTS,
+          PORTAL_STORAGE_KEYS.MARKS,
+        ].includes(k)
+      )
+    ) {
+      setSyncTick((t) => t + 1);
+    }
+  });
+  const classes = useMemo(() => StorageService.getClasses(), [syncTick]);
   const isItDepartment = currentRole === 'it_department';
 
   const [importMode, setImportMode] = useState<'students' | 'exam_marks'>(() =>
@@ -74,6 +93,11 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
   const [marksParseResult, setMarksParseResult] = useState<ParsedExamWorkbookResult | null>(null);
   const [marksImportSuccess, setMarksImportSuccess] = useState<string>('');
   const [isParsingMarks, setIsParsingMarks] = useState<boolean>(false);
+
+  // Clean Uploaded Marks Modal State (Single or Multiple Classes)
+  const [isCleanMarksModalOpen, setIsCleanMarksModalOpen] = useState<boolean>(false);
+  const [cleanClassIds, setCleanClassIds] = useState<string[]>([]);
+  const [cleanScopeMode, setCleanScopeMode] = useState<'selected_exam' | 'all_exams'>('all_exams');
 
   // Wizard Steps (1 through 3) for Student Registration
   const [step, setStep] = useState<number>(1);
@@ -734,9 +758,9 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
   const selClass = classes.find((c) => c.id === selectedClassId) || classes[0];
 
   // Exam Marks computed helpers (Multi-Class & Multi-Section)
-  const allExamsList = StorageService.getExaminations();
-  const allStudentsList = StorageService.getStudents();
-  const allMarksList = StorageService.getMarks();
+  const allExamsList = useMemo(() => StorageService.getExaminations(), [syncTick]);
+  const allStudentsList = useMemo(() => StorageService.getStudents(), [syncTick]);
+  const allMarksList = useMemo(() => StorageService.getMarks(), [syncTick]);
 
   const marksSelectedClasses = useMemo(
     () => classes.filter((c) => marksSelectedClassIds.includes(c.id)),
@@ -746,13 +770,14 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
   const marksAvailableSections = useMemo(() => {
     const secSet = new Set<string>();
     const pool = marksSelectedClasses.length > 0 ? marksSelectedClasses : classes;
-    pool.forEach((c) => (c.sections || []).forEach((s) => secSet.add(s)));
+    pool.forEach((c) => (c.sections || []).forEach((s) => secSet.add(normalizeSectionCode(s))));
     const list = Array.from(secSet);
     return list.length > 0 ? list.sort() : ['A', 'B', 'C', 'D'];
   }, [marksSelectedClasses, classes]);
 
   const effectiveSelectedSections = useMemo(() => {
-    const valid = marksSelectedSections.filter((s) => marksAvailableSections.includes(s));
+    const normalizedSel = marksSelectedSections.map((s) => normalizeSectionCode(s));
+    const valid = normalizedSel.filter((s) => marksAvailableSections.includes(s));
     return valid.length > 0 ? valid : marksAvailableSections;
   }, [marksSelectedSections, marksAvailableSections]);
 
@@ -761,7 +786,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
     const matching = allExamsList.filter(
       (ex) =>
         marksSelectedClassIds.includes(ex.classId) &&
-        (ex.sectionId === 'ALL' || effectiveSelectedSections.includes(ex.sectionId))
+        (ex.sectionId === 'ALL' || effectiveSelectedSections.includes(normalizeSectionCode(ex.sectionId)))
     );
     const groupMap = new Map<
       string,
@@ -802,8 +827,8 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
     return allStudentsList.filter(
       (s) =>
         marksSelectedClassIds.includes(s.classId) &&
-        effectiveSelectedSections.includes(s.sectionId) &&
-        s.status === 'Active'
+        effectiveSelectedSections.includes(normalizeSectionCode(s.sectionId)) &&
+        String(s.status || 'Active').toLowerCase() !== 'inactive'
     );
   }, [allStudentsList, marksSelectedClassIds, effectiveSelectedSections]);
 
@@ -818,14 +843,24 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
     setMarksSelectedClassIds((prev) => {
       const exists = prev.includes(classId);
       const next = exists ? (prev.length > 1 ? prev.filter((id) => id !== classId) : prev) : [...prev, classId];
-      // Ensure any newly available sections are included cleanly
+
+      // Check if user currently had ALL sections of previous classes selected
+      const prevSecSet = new Set<string>();
+      classes
+        .filter((c) => prev.includes(c.id))
+        .forEach((c) => (c.sections || []).forEach((s) => prevSecSet.add(normalizeSectionCode(s))));
+
       const nextSecSet = new Set<string>();
       classes
         .filter((c) => next.includes(c.id))
-        .forEach((c) => c.sections.forEach((s) => nextSecSet.add(s)));
-      const avail = Array.from(nextSecSet);
+        .forEach((c) => (c.sections || []).forEach((s) => nextSecSet.add(normalizeSectionCode(s))));
+      const avail = Array.from(nextSecSet).sort();
+
       setMarksSelectedSections((curSec) => {
-        const kept = curSec.filter((s) => avail.includes(s));
+        const normCur = curSec.map((s) => normalizeSectionCode(s));
+        const hadAllPrev = prevSecSet.size > 0 && Array.from(prevSecSet).every((s) => normCur.includes(s));
+        if (hadAllPrev) return avail;
+        const kept = normCur.filter((s) => avail.includes(s));
         return kept.length > 0 ? kept : avail;
       });
       return next;
@@ -837,18 +872,21 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
     const allIds = classes.map((c) => c.id);
     setMarksSelectedClassIds(allIds);
     const secSet = new Set<string>();
-    classes.forEach((c) => c.sections.forEach((s) => secSet.add(s)));
+    classes.forEach((c) => (c.sections || []).forEach((s) => secSet.add(normalizeSectionCode(s))));
     setMarksSelectedSections(Array.from(secSet).sort());
     clearMarksPreviewState();
   };
 
   const handleToggleMarksSection = (sec: string) => {
+    const normSec = normalizeSectionCode(sec);
     setMarksSelectedSections((prev) => {
-      const validPrev = prev.filter((s) => marksAvailableSections.includes(s));
-      if (validPrev.includes(sec)) {
-        return validPrev.length > 1 ? validPrev.filter((s) => s !== sec) : validPrev;
+      const validPrev = prev
+        .map((s) => normalizeSectionCode(s))
+        .filter((s) => marksAvailableSections.includes(s));
+      if (validPrev.includes(normSec)) {
+        return validPrev.length > 1 ? validPrev.filter((s) => s !== normSec) : validPrev;
       }
-      return [...validPrev, sec].sort();
+      return [...validPrev, normSec].sort();
     });
     clearMarksPreviewState();
   };
@@ -868,18 +906,30 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
       const cls = marksSelectedClasses[0];
       const sec = effectiveSelectedSections[0];
       const ex =
-        activeTargetExams.find((e) => e.classId === cls.id && (e.sectionId === sec || e.sectionId === 'ALL')) ||
-        activeTargetExams[0];
+        activeTargetExams.find(
+          (e) => e.classId === cls.id && (e.sectionId === 'ALL' || normalizeSectionCode(e.sectionId) === sec)
+        ) || activeTargetExams[0];
       exportExamSectionTemplateWorkbook(ex, cls, sec, allStudentsList, allMarksList);
-    } else if (marksSelectedClasses.length === 1 && mode === 'all_sections') {
+    } else if (
+      marksSelectedClasses.length === 1 &&
+      mode === 'all_sections' &&
+      activeTargetExams.length === 1 &&
+      activeTargetExams[0].sectionId === 'ALL'
+    ) {
       const cls = marksSelectedClasses[0];
       const ex = activeTargetExams[0];
       exportExamAllSectionsWorkbook(ex, cls, allStudentsList, allMarksList);
     } else {
+      const targetSecList =
+        mode === 'all_sections'
+          ? Array.from(
+              new Set(marksSelectedClasses.flatMap((c) => (c.sections || []).map((s) => normalizeSectionCode(s))))
+            ).sort()
+          : effectiveSelectedSections;
       exportExamSelectedScopeWorkbook(
         activeTargetExams,
         marksSelectedClasses,
-        mode === 'all_sections' ? marksAvailableSections : effectiveSelectedSections,
+        targetSecList.length > 0 ? targetSecList : marksAvailableSections,
         allStudentsList,
         allMarksList
       );
@@ -889,7 +939,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
   const handleUploadMarksExcelFromHub = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (fileList.length === 0 || activeTargetExams.length === 0) return;
+    if (fileList.length === 0 || activeTargetExams.length === 0 || !activeMarksExamGroup) return;
 
     setMarksExcelFileNames(fileList.map((f) => f.name));
     setMarksParseError('');
@@ -901,14 +951,27 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
       const canUploadMarksSubject = (subj: string, cid: string, sid: string) =>
         canBulkUploadExamMarks() || canEnterMarksForSubject(subj, cid, sid);
 
+      // Include sibling exams across selected/other classes sharing same exam name+category so multi-sheet/multi-class workbooks match cleanly
+      const sameTermOtherExams = allExamsList.filter(
+        (ex) =>
+          !activeTargetExams.some((t) => t.id === ex.id) &&
+          ex.name.trim().toLowerCase() === activeMarksExamGroup.name.trim().toLowerCase() &&
+          ex.category === activeMarksExamGroup.category
+      );
+      const targetExamPool = [...activeTargetExams, ...sameTermOtherExams];
+      const activeFallbackStudents = allStudentsList.filter(
+        (s) => String(s.status || 'Active').toLowerCase() !== 'inactive'
+      );
+
       const parsed = await parseMultipleExamMarksFiles(
         fileList,
-        activeTargetExams,
+        targetExamPool,
         classes,
         marksScopedStudents,
         effectiveSelectedSections,
         canUploadMarksSubject,
-        currentUser
+        currentUser,
+        activeFallbackStudents
       );
       setMarksParseResult(parsed);
     } catch (err: any) {
@@ -925,10 +988,66 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
       marksParseResult.scopeSummary ||
       `${marksSelectedClasses.map((c) => c.name).join(', ')} • Sections: ${effectiveSelectedSections.join(', ')}`;
     setMarksImportSuccess(
-      `Successfully saved ${marksParseResult.recordsToSave.length} subject mark entries for ${marksParseResult.validStudentsCount} students across ${scopeText} (${activeMarksExamGroup.name})!`
+      `Successfully saved/updated ${marksParseResult.recordsToSave.length} subject mark entries for ${marksParseResult.validStudentsCount} students across ${scopeText} (${activeMarksExamGroup.name})!`
     );
     setMarksParseResult(null);
     setMarksExcelFileNames([]);
+  };
+
+  const openCleanMarksModal = () => {
+    setCleanClassIds([...marksSelectedClassIds]);
+    setCleanScopeMode(activeMarksExamGroup ? 'selected_exam' : 'all_exams');
+    setIsCleanMarksModalOpen(true);
+  };
+
+  const marksCountByClass = useMemo(() => {
+    const map = new Map<string, number>();
+    allMarksList.forEach((m) => {
+      map.set(m.classId, (map.get(m.classId) || 0) + 1);
+    });
+    return map;
+  }, [allMarksList]);
+
+  const cleanTargetExamIds = useMemo(() => {
+    if (cleanScopeMode !== 'selected_exam' || !activeMarksExamGroup) return undefined;
+    const ids = allExamsList
+      .filter(
+        (ex) =>
+          cleanClassIds.includes(ex.classId) &&
+          ex.name.trim().toLowerCase() === activeMarksExamGroup.name.trim().toLowerCase() &&
+          ex.category === activeMarksExamGroup.category
+      )
+      .map((ex) => ex.id);
+    return ids.length > 0 ? ids : activeTargetExams.map((ex) => ex.id);
+  }, [cleanScopeMode, activeMarksExamGroup, allExamsList, cleanClassIds, activeTargetExams]);
+
+  const marksCountToClean = useMemo(() => {
+    if (cleanClassIds.length === 0) return 0;
+    const clsSet = new Set(cleanClassIds);
+    const exSet = cleanTargetExamIds ? new Set(cleanTargetExamIds) : null;
+    return allMarksList.filter((m) => {
+      if (!clsSet.has(m.classId)) return false;
+      if (exSet && !exSet.has(m.examinationId)) return false;
+      return true;
+    }).length;
+  }, [allMarksList, cleanClassIds, cleanTargetExamIds]);
+
+  const handleConfirmCleanMarks = () => {
+    if (cleanClassIds.length === 0 || marksCountToClean === 0) return;
+    const removed = StorageService.clearMarksForClasses(cleanClassIds, cleanTargetExamIds);
+    const cleanedNames = classes
+      .filter((c) => cleanClassIds.includes(c.id))
+      .map((c) => c.name)
+      .join(', ');
+    setIsCleanMarksModalOpen(false);
+    clearMarksPreviewState();
+    setMarksImportSuccess(
+      `Cleaned ${removed} uploaded mark entries for ${cleanedNames}${
+        cleanScopeMode === 'selected_exam' && activeMarksExamGroup
+          ? ` (${activeMarksExamGroup.name})`
+          : ' (All Examinations)'
+      }. You can now re-upload Excel marks freshly.`
+    );
   };
 
   return (
@@ -1224,6 +1343,17 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                     >
                       <FileSpreadsheet className="w-4 h-4" />
                       <span>All Sections (.xlsx)</span>
+                    </button>
+                  )}
+                  {canBulkUploadExamMarks() && (
+                    <button
+                      type="button"
+                      onClick={openCleanMarksModal}
+                      className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold rounded-xl flex items-center gap-1.5 transition-colors"
+                      title="Clean uploaded marks for one or multiple classes so you can re-upload freshly"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Clean Class Marks</span>
                     </button>
                   )}
                 </div>
@@ -1923,6 +2053,159 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
             >
               Open Student Directory →
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Class Clean Uploaded Marks Modal */}
+      {isCleanMarksModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-rose-50/70">
+              <div className="flex items-center gap-3">
+                <span className="p-2 bg-rose-100 text-rose-700 rounded-xl">
+                  <Trash2 className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Clean Uploaded Exam Marks (Single or Multiple Classes)
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Remove uploaded marks for selected class(es) so you can re-upload clean Excel sheets.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCleanMarksModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-rose-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-bold text-slate-700">
+                    Select Class(es) to Clean ({cleanClassIds.length} selected)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCleanClassIds(classes.map((c) => c.id))}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px]"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCleanClassIds([])}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-[11px]"
+                    >
+                      Clear Selection
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-52 overflow-y-auto p-1">
+                  {classes.map((c) => {
+                    const checked = cleanClassIds.includes(c.id);
+                    const count = marksCountByClass.get(c.id) || 0;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() =>
+                          setCleanClassIds((prev) =>
+                            prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                          )
+                        }
+                        className={`p-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 ${
+                          checked
+                            ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="font-bold truncate">
+                          {checked ? '✓ ' : '+ '}
+                          {c.name}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                            checked ? 'bg-rose-800 text-white' : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {activeMarksExamGroup && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <label className="block font-bold text-slate-700">Which marks should be cleaned?</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCleanScopeMode('selected_exam')}
+                      className={`p-2.5 rounded-xl border text-left font-semibold transition-colors ${
+                        cleanScopeMode === 'selected_exam'
+                          ? 'bg-indigo-50 border-indigo-500 text-indigo-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="font-bold">Only {activeMarksExamGroup.name}</div>
+                      <div className="text-[11px] opacity-80">Keep other exam terms untouched</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCleanScopeMode('all_exams')}
+                      className={`p-2.5 rounded-xl border text-left font-semibold transition-colors ${
+                        cleanScopeMode === 'all_exams'
+                          ? 'bg-rose-50 border-rose-500 text-rose-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="font-bold">All Uploaded Marks of Class(es)</div>
+                      <div className="text-[11px] opacity-80">Clear all exam marks for selected classes</div>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">
+                    {marksCountToClean} subject mark entries will be permanently removed
+                  </div>
+                  <div className="text-[11px] mt-0.5">
+                    This cleans both local browser storage and cloud records for the selected class(es). Students and exam templates remain intact.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCleanMarksModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={cleanClassIds.length === 0 || marksCountToClean === 0}
+                onClick={handleConfirmCleanMarks}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center gap-1.5 shadow-xs"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Confirm Clean Marks ({marksCountToClean})</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

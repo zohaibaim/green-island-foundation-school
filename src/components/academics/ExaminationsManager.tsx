@@ -44,6 +44,7 @@ import {
   classifyMarkInput,
   isMarkAbsent,
   isMarkLeave,
+  normalizeSectionCode,
 } from '../../utils/examExcelUtils';
 import { StudentSubjectGroupsPanel } from './StudentSubjectGroupsPanel';
 import {
@@ -66,7 +67,7 @@ type PaperConfig = {
 export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => void }> = ({
   onSelectStudent,
 }) => {
-  const { currentUser, currentRole, canCreateExams, canEnterMarksForSubject } = useAuth();
+  const { currentUser, currentRole, canCreateExams, canEnterMarksForSubject, canBulkUploadExamMarks } = useAuth();
   const [cloudExamTick, setCloudExamTick] = useState(0);
   const classes = useMemo(() => StorageService.getClasses(), [cloudExamTick]);
   const subjects = useMemo(() => StorageService.getSubjects(), [cloudExamTick]);
@@ -208,6 +209,9 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const [importParseError, setImportParseError] = useState<string>('');
   const [importResult, setImportResult] = useState<ParsedExamWorkbookResult | null>(null);
   const [isParsingImport, setIsParsingImport] = useState<boolean>(false);
+  const [isCleanMarksModalOpen, setIsCleanMarksModalOpen] = useState<boolean>(false);
+  const [cleanClassIds, setCleanClassIds] = useState<string[]>([]);
+  const [cleanScopeMode, setCleanScopeMode] = useState<'selected_exam' | 'all_exams'>('all_exams');
 
   const selectedClass = classes.find((c) => c.id === selectedClassId) || classes[0];
   const availableSections = selectedClass?.sections || ['A', 'B', 'C', 'D'];
@@ -637,21 +641,28 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     setIsParsingImport(true);
 
     try {
-      const targetSections = importAllSections ? availableSections : [selectedSectionId];
+      const targetSections = (importAllSections ? availableSections : [selectedSectionId]).map((s) =>
+        normalizeSectionCode(s)
+      );
       const matchingExams = importAllSections
         ? allExams.filter(
             (ex) =>
-              ex.classId === selectedClassId &&
-              ex.name.trim().toLowerCase() === currentExam.name.trim().toLowerCase() &&
-              ex.category === currentExam.category
+              (ex.classId === selectedClassId ||
+                (ex.name.trim().toLowerCase() === currentExam.name.trim().toLowerCase() &&
+                  ex.category === currentExam.category)) &&
+              (ex.name.trim().toLowerCase() === currentExam.name.trim().toLowerCase() ||
+                ex.category === currentExam.category)
           )
         : [currentExam];
       const finalTargetExams = matchingExams.length > 0 ? matchingExams : [currentExam];
       const scopedStudents = allStudents.filter(
         (s) =>
           s.classId === selectedClassId &&
-          s.status === 'Active' &&
-          (importAllSections || s.sectionId === selectedSectionId)
+          String(s.status || 'Active').toLowerCase() !== 'inactive' &&
+          (importAllSections || normalizeSectionCode(s.sectionId) === normalizeSectionCode(selectedSectionId))
+      );
+      const activeFallbackStudents = allStudents.filter(
+        (s) => String(s.status || 'Active').toLowerCase() !== 'inactive'
       );
 
       const parsed = await parseMultipleExamMarksFiles(
@@ -661,7 +672,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         scopedStudents,
         targetSections,
         canEnterMarksForSubject,
-        currentUser
+        currentUser,
+        activeFallbackStudents
       );
       setImportResult(parsed);
     } catch (err: any) {
@@ -1033,9 +1045,23 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
       : 'ALL';
   }, [resultSubjectFilter, examSubjectsList]);
 
+  const siblingResultExams = useMemo(() => {
+    if (!currentExam || resultSectionScope !== 'ALL') return undefined;
+    return examsForSelectedClass.filter(
+      (ex) =>
+        ex.name.trim().toLowerCase() === currentExam.name.trim().toLowerCase() &&
+        ex.category === currentExam.category
+    );
+  }, [currentExam, resultSectionScope, examsForSelectedClass]);
+
   const consolidatedResult = useMemo(() => {
     if (!currentExam) return null;
-    const computed = computeConsolidatedClassResult(currentExam, resultPreviewStudents, allMarks);
+    const computed = computeConsolidatedClassResult(
+      currentExam,
+      resultPreviewStudents,
+      allMarks,
+      siblingResultExams
+    );
     const sortedRows =
       resultSortMode === 'rank'
         ? [...computed.rows].sort((a, b) => {
@@ -1046,7 +1072,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
           })
         : computed.rows;
     return { rows: sortedRows, stats: computed.stats };
-  }, [currentExam, resultPreviewStudents, allMarks, resultSortMode]);
+  }, [currentExam, resultPreviewStudents, allMarks, resultSortMode, siblingResultExams]);
 
   const subjectWiseResult = useMemo(() => {
     if (!currentExam || effectiveResultSubject === 'ALL') return null;
@@ -1056,9 +1082,63 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
       effectiveResultSubject,
       paper?.totalMarks || 100,
       resultPreviewStudents,
-      allMarks
+      allMarks,
+      siblingResultExams
     );
-  }, [currentExam, effectiveResultSubject, examSubjectsList, resultPreviewStudents, allMarks]);
+  }, [currentExam, effectiveResultSubject, examSubjectsList, resultPreviewStudents, allMarks, siblingResultExams]);
+
+  const examMarksCountByClass = useMemo(() => {
+    const map = new Map<string, number>();
+    allMarks.forEach((m) => {
+      map.set(m.classId, (map.get(m.classId) || 0) + 1);
+    });
+    return map;
+  }, [allMarks]);
+
+  const cleanExamTargetIds = useMemo(() => {
+    if (cleanScopeMode !== 'selected_exam' || !currentExam) return undefined;
+    const ids = allExams
+      .filter(
+        (ex) =>
+          cleanClassIds.includes(ex.classId) &&
+          ex.name.trim().toLowerCase() === currentExam.name.trim().toLowerCase() &&
+          ex.category === currentExam.category
+      )
+      .map((ex) => ex.id);
+    return ids.length > 0 ? ids : [currentExam.id];
+  }, [cleanScopeMode, currentExam, allExams, cleanClassIds]);
+
+  const cleanMarksCountPreview = useMemo(() => {
+    if (cleanClassIds.length === 0) return 0;
+    const clsSet = new Set(cleanClassIds);
+    const exSet = cleanExamTargetIds ? new Set(cleanExamTargetIds) : null;
+    return allMarks.filter((m) => {
+      if (!clsSet.has(m.classId)) return false;
+      if (exSet && !exSet.has(m.examinationId)) return false;
+      return true;
+    }).length;
+  }, [allMarks, cleanClassIds, cleanExamTargetIds]);
+
+  const handleConfirmCleanClassMarks = () => {
+    if (cleanClassIds.length === 0 || cleanMarksCountPreview === 0) return;
+    const removed = StorageService.clearMarksForClasses(cleanClassIds, cleanExamTargetIds);
+    const updatedMarks = StorageService.getMarks();
+    setAllMarks(updatedMarks);
+    setCloudExamTick((t) => t + 1);
+    setIsCleanMarksModalOpen(false);
+    const cleanedNames = classes
+      .filter((c) => cleanClassIds.includes(c.id))
+      .map((c) => c.name)
+      .join(', ');
+    setSaveSuccessMsg(
+      `✓ Cleaned ${removed} uploaded mark entries for ${cleanedNames}${
+        cleanScopeMode === 'selected_exam' && currentExam
+          ? ` (${currentExam.name})`
+          : ' (All Examinations)'
+      }. You can now re-upload Excel marks freshly.`
+    );
+    setTimeout(() => setSaveSuccessMsg(''), 6000);
+  };
 
   const handleDownloadResultPDF = () => {
     if (!currentExam || !selectedClass) return;
@@ -1224,6 +1304,21 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   <Upload className="w-4 h-4" />
                   <span>Bulk Import Marks (.xlsx)</span>
                 </button>
+                {(canCreateExams() || canBulkUploadExamMarks()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCleanClassIds([selectedClassId]);
+                      setCleanScopeMode(currentExam ? 'selected_exam' : 'all_exams');
+                      setIsCleanMarksModalOpen(true);
+                    }}
+                    className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
+                    title="Clean uploaded marks for one or multiple classes so you can re-upload freshly"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Clean Class Marks</span>
+                  </button>
+                )}
               </>
             )}
 
@@ -3601,6 +3696,159 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         onConfirm={handleConfirmDeleteExam}
         onCancel={() => setPendingDeleteExam(null)}
       />
+
+      {/* Multi-Class Clean Uploaded Marks Modal */}
+      {isCleanMarksModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-rose-50/70">
+              <div className="flex items-center gap-3">
+                <span className="p-2 bg-rose-100 text-rose-700 rounded-xl">
+                  <Trash2 className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Clean Uploaded Exam Marks (Single or Multiple Classes)
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Clear uploaded marks for one or multiple classes so you can re-upload clean Excel sheets.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCleanMarksModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-rose-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-bold text-slate-700">
+                    Select Class(es) to Clean ({cleanClassIds.length} selected)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCleanClassIds(classes.map((c) => c.id))}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px]"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCleanClassIds([])}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-[11px]"
+                    >
+                      Clear Selection
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-52 overflow-y-auto p-1">
+                  {classes.map((c) => {
+                    const checked = cleanClassIds.includes(c.id);
+                    const count = examMarksCountByClass.get(c.id) || 0;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() =>
+                          setCleanClassIds((prev) =>
+                            prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                          )
+                        }
+                        className={`p-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 ${
+                          checked
+                            ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="font-bold truncate">
+                          {checked ? '✓ ' : '+ '}
+                          {c.name}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                            checked ? 'bg-rose-800 text-white' : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {currentExam && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <label className="block font-bold text-slate-700">Which marks should be cleaned?</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCleanScopeMode('selected_exam')}
+                      className={`p-2.5 rounded-xl border text-left font-semibold transition-colors ${
+                        cleanScopeMode === 'selected_exam'
+                          ? 'bg-indigo-50 border-indigo-500 text-indigo-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="font-bold">Only {currentExam.name}</div>
+                      <div className="text-[11px] opacity-80">Keep other exam terms untouched</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCleanScopeMode('all_exams')}
+                      className={`p-2.5 rounded-xl border text-left font-semibold transition-colors ${
+                        cleanScopeMode === 'all_exams'
+                          ? 'bg-rose-50 border-rose-500 text-rose-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="font-bold">All Uploaded Marks of Class(es)</div>
+                      <div className="text-[11px] opacity-80">Clear all exam marks for selected classes</div>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">
+                    {cleanMarksCountPreview} subject mark entries will be permanently removed
+                  </div>
+                  <div className="text-[11px] mt-0.5">
+                    This cleans both local browser storage and cloud records for the selected class(es). Students and exam templates remain intact.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCleanMarksModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={cleanClassIds.length === 0 || cleanMarksCountPreview === 0}
+                onClick={handleConfirmCleanClassMarks}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs flex items-center gap-1.5 shadow-xs"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Confirm Clean Marks ({cleanMarksCountPreview})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

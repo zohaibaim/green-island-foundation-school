@@ -8,6 +8,7 @@ import {
   isMarkAbsent,
   isMarkLeave,
   isStudentEnrolledInPaper,
+  normalizeSectionCode,
   truncateTo2Decimals,
 } from './examExcelUtils';
 
@@ -74,8 +75,16 @@ export function sortStudentsByRollNo(students: Student[]): Student[] {
 export function computeConsolidatedClassResult(
   exam: Examination,
   students: Student[],
-  allMarks: StudentMarkRecord[]
+  allMarks: StudentMarkRecord[],
+  siblingExams?: Examination[]
 ): { rows: ConsolidatedStudentResult[]; stats: ResultSummaryStats } {
+  const relatedExams = [exam, ...(siblingExams || [])];
+  const allowedExamIds = new Set(relatedExams.map((e) => e.id));
+  const examBySection = new Map<string, Examination>();
+  relatedExams.forEach((e) => {
+    examBySection.set(normalizeSectionCode(e.sectionId || 'ALL'), e);
+  });
+
   const papers = exam.subjects || [];
   const passingPct = exam.passingPercentage ?? 60;
   const examGrandTotal =
@@ -84,12 +93,18 @@ export function computeConsolidatedClassResult(
   const sorted = sortStudentsByRollNo(students);
   const examMarksMap = new Map<string, StudentMarkRecord>();
   allMarks.forEach((m) => {
-    if (m.examinationId === exam.id) {
-      examMarksMap.set(`${m.studentId}|${m.subjectName.toLowerCase()}`, m);
+    if (allowedExamIds.has(m.examinationId)) {
+      const key = `${m.studentId}|${m.subjectName.trim().toLowerCase()}`;
+      const existing = examMarksMap.get(key);
+      if (!existing || m.examinationId === exam.id) {
+        examMarksMap.set(key, m);
+      }
     }
   });
 
   const rawRows: ConsolidatedStudentResult[] = sorted.map((std) => {
+    const stdExam =
+      examBySection.get(normalizeSectionCode(std.sectionId)) || examBySection.get('ALL') || exam;
     const subjectMarks: ConsolidatedStudentResult['subjectMarks'] = {};
     let totalObtained = 0;
     let totalMaxEntered = 0;
@@ -97,7 +112,7 @@ export function computeConsolidatedClassResult(
     let hasAnyMark = false;
 
     papers.forEach((paper) => {
-      const enrolled = isStudentEnrolledInPaper(exam, std, paper.subjectName);
+      const enrolled = isStudentEnrolledInPaper(stdExam, std, paper.subjectName);
       if (!enrolled) {
         subjectMarks[paper.subjectName] = {
           obtainedMarks: null,
@@ -112,7 +127,7 @@ export function computeConsolidatedClassResult(
 
       studentGrandTotal += Number(paper.totalMarks) || 0;
 
-      const mark = examMarksMap.get(`${std.id}|${paper.subjectName.toLowerCase()}`);
+      const mark = examMarksMap.get(`${std.id}|${paper.subjectName.trim().toLowerCase()}`);
       if (mark && isMarkLeave(mark)) {
         // Leave: exclude BOTH obtainedMarks and totalMarks from overall total & percentage
         studentGrandTotal -= Number(paper.totalMarks) || 0;
@@ -243,18 +258,31 @@ export function computeSubjectWiseResult(
   subjectName: string,
   maxMarks: number,
   students: Student[],
-  allMarks: StudentMarkRecord[]
+  allMarks: StudentMarkRecord[],
+  siblingExams?: Examination[]
 ): { rows: SubjectWiseStudentResult[]; stats: ResultSummaryStats } {
+  const relatedExams = [exam, ...(siblingExams || [])];
+  const allowedExamIds = new Set(relatedExams.map((e) => e.id));
+  const examBySection = new Map<string, Examination>();
+  relatedExams.forEach((e) => {
+    examBySection.set(normalizeSectionCode(e.sectionId || 'ALL'), e);
+  });
+
   const passingPct = exam.passingPercentage ?? 60;
-  const enrolledStudents = students.filter((std) =>
-    isStudentEnrolledInPaper(exam, std, subjectName)
-  );
+  const enrolledStudents = students.filter((std) => {
+    const stdExam =
+      examBySection.get(normalizeSectionCode(std.sectionId)) || examBySection.get('ALL') || exam;
+    return isStudentEnrolledInPaper(stdExam, std, subjectName);
+  });
   const sorted = sortStudentsByRollNo(enrolledStudents);
-  const subjectKey = subjectName.toLowerCase();
+  const subjectKey = subjectName.trim().toLowerCase();
   const markByStudentId = new Map<string, StudentMarkRecord>();
   allMarks.forEach((m) => {
-    if (m.examinationId === exam.id && m.subjectName.toLowerCase() === subjectKey) {
-      markByStudentId.set(m.studentId, m);
+    if (allowedExamIds.has(m.examinationId) && m.subjectName.trim().toLowerCase() === subjectKey) {
+      const existing = markByStudentId.get(m.studentId);
+      if (!existing || m.examinationId === exam.id) {
+        markByStudentId.set(m.studentId, m);
+      }
     }
   });
 

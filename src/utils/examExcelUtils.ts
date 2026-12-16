@@ -147,7 +147,12 @@ export function classifyMarkInput(raw: any): {
     return { value: Math.round(raw * 100) / 100, status: 'Present', rawText: String(raw), invalid: false };
   }
   const text = String(raw).trim();
-  if (text === '' || text === '-' || /^n\s*\/?\s*a$/i.test(text)) {
+  if (
+    text === '' ||
+    /^[-–—]+$/.test(text) ||
+    /^n\s*\/?\s*a$/i.test(text) ||
+    /^(nil|nill|none|null)$/i.test(text)
+  ) {
     return { value: null, status: 'Blank', rawText: text, invalid: false };
   }
 
@@ -503,21 +508,25 @@ export function exportExamSectionTemplateWorkbook(
   allStudents: Student[],
   existingMarks: StudentMarkRecord[]
 ): void {
+  const normTargetSec = normalizeSectionCode(sectionId);
   const sectionStudents = allStudents.filter(
-    (s) => s.classId === classObj.id && s.sectionId === sectionId && s.status === 'Active'
+    (s) =>
+      s.classId === classObj.id &&
+      normalizeSectionCode(s.sectionId) === normTargetSec &&
+      String(s.status || 'Active').toLowerCase() !== 'inactive'
   );
 
   const wb = XLSX.utils.book_new();
-  const sheetName = `Sec_${sectionId}_Marks`.slice(0, 31);
-  const wsMain = buildSectionMarksSheet(exam, classObj, `Section ${sectionId}`, sectionStudents, existingMarks);
-  const wsDetails = buildExamDetailsSheet(exam, classObj, `Section ${sectionId}`);
+  const sheetName = `Sec_${normTargetSec || sectionId}_Marks`.slice(0, 31);
+  const wsMain = buildSectionMarksSheet(exam, classObj, `Section ${normTargetSec || sectionId}`, sectionStudents, existingMarks);
+  const wsDetails = buildExamDetailsSheet(exam, classObj, `Section ${normTargetSec || sectionId}`);
 
   XLSX.utils.book_append_sheet(wb, wsMain, sheetName);
   XLSX.utils.book_append_sheet(wb, wsDetails, 'Exam_Details');
 
   const safeExam = exam.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
   const safeCls = classObj.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
-  XLSX.writeFile(wb, `GIFS_${safeExam}_${safeCls}_Sec_${sectionId}_Marks_Template.xlsx`);
+  XLSX.writeFile(wb, `GIFS_${safeExam}_${safeCls}_Sec_${normTargetSec || sectionId}_Marks_Template.xlsx`);
 }
 
 export function exportExamAllSectionsWorkbook(
@@ -528,23 +537,33 @@ export function exportExamAllSectionsWorkbook(
 ): { exportedSections: string[] } {
   const sectionsToInclude =
     exam.sectionId && exam.sectionId !== 'ALL'
-      ? [exam.sectionId]
-      : classObj.sections.filter((sec) =>
-          allStudents.some((s) => s.classId === classObj.id && s.sectionId === sec && s.status === 'Active')
-        );
+      ? [normalizeSectionCode(exam.sectionId)]
+      : classObj.sections
+          .map((sec) => normalizeSectionCode(sec))
+          .filter((sec) =>
+            allStudents.some(
+              (s) =>
+                s.classId === classObj.id &&
+                normalizeSectionCode(s.sectionId) === sec &&
+                String(s.status || 'Active').toLowerCase() !== 'inactive'
+            )
+          );
 
   const finalSections =
     sectionsToInclude.length > 0
-      ? sectionsToInclude
+      ? Array.from(new Set(sectionsToInclude))
       : exam.sectionId && exam.sectionId !== 'ALL'
-      ? [exam.sectionId]
-      : [classObj.sections[0] || 'A'];
+      ? [normalizeSectionCode(exam.sectionId)]
+      : [normalizeSectionCode(classObj.sections[0] || 'A')];
 
   const wb = XLSX.utils.book_new();
 
   finalSections.forEach((sec) => {
     const secStudents = allStudents.filter(
-      (s) => s.classId === classObj.id && s.sectionId === sec && s.status === 'Active'
+      (s) =>
+        s.classId === classObj.id &&
+        normalizeSectionCode(s.sectionId) === sec &&
+        String(s.status || 'Active').toLowerCase() !== 'inactive'
     );
     const ws = buildSectionMarksSheet(exam, classObj, `Section ${sec}`, secStudents, existingMarks);
     XLSX.utils.book_append_sheet(wb, ws, `Section_${sec}_Marks`.slice(0, 31));
@@ -592,20 +611,29 @@ export function exportExamSelectedScopeWorkbook(
     return candidate;
   };
 
+  const normalizedSelectedSecs = selectedSections.map((s) => normalizeSectionCode(s)).filter(Boolean);
+
   targetClasses.forEach((cls) => {
-    const sectionsForClass = (selectedSections.length > 0 ? selectedSections : cls.sections).filter((sec) =>
-      cls.sections.includes(sec)
-    );
-    const effectiveSections = sectionsForClass.length > 0 ? sectionsForClass : cls.sections;
+    const clsNormSections = (cls.sections || []).map((s) => normalizeSectionCode(s)).filter(Boolean);
+    const sectionsForClass = (
+      normalizedSelectedSecs.length > 0 ? normalizedSelectedSecs : clsNormSections
+    ).filter((sec) => clsNormSections.includes(sec));
+    const effectiveSections = sectionsForClass.length > 0 ? sectionsForClass : clsNormSections;
 
     effectiveSections.forEach((sec) => {
       const matchedExam =
-        targetExams.find((ex) => ex.classId === cls.id && ex.sectionId === sec) ||
-        targetExams.find((ex) => ex.classId === cls.id && ex.sectionId === 'ALL');
+        targetExams.find(
+          (ex) => ex.classId === cls.id && normalizeSectionCode(ex.sectionId) === sec
+        ) ||
+        targetExams.find((ex) => ex.classId === cls.id && ex.sectionId === 'ALL') ||
+        targetExams.find((ex) => ex.classId === cls.id);
       if (!matchedExam) return;
 
       const secStudents = allStudents.filter(
-        (s) => s.classId === cls.id && s.sectionId === sec && s.status === 'Active'
+        (s) =>
+          s.classId === cls.id &&
+          normalizeSectionCode(s.sectionId) === sec &&
+          String(s.status || 'Active').toLowerCase() !== 'inactive'
       );
       const ws = buildSectionMarksSheet(matchedExam, cls, `Section ${sec}`, secStudents, existingMarks);
       const shortCls = cls.name.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, '_');
@@ -804,10 +832,14 @@ function normalizeHeaderText(val: any): string {
 
 function normalizeSubjectHeader(val: any): string {
   return String(val ?? '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
+    .replace(/\s*\(\s*(?:max|total|full)?\s*:?\s*\d+(?:\.\d+)?\s*\)\s*$/i, '')
     .replace(/\s*\(\s*max\s*:[^)]*\)\s*$/i, '')
     .replace(/\s*\/\s*\d+\s*$/i, '')
     .replace(/\s*\[[^\]]*\]\s*$/g, '')
+    .replace(/\*+$/g, '')
     .trim()
     .toLowerCase();
 }
@@ -821,7 +853,7 @@ function parseNumericMarksCell(raw: any): {
   return classifyMarkInput(raw);
 }
 
-function normalizeSectionCode(val: any): string {
+export function normalizeSectionCode(val: any): string {
   const raw = String(val ?? '').trim();
   if (!raw) return '';
   return raw
@@ -832,23 +864,58 @@ function normalizeSectionCode(val: any): string {
 }
 
 function resolveSheetSectionCode(sheetName: string): string {
-  const m = sheetName
+  const clean = sheetName.trim();
+  const explicit = clean
     .toLowerCase()
-    .match(/(?:^|[^a-z])(?:sec|section)[_ ]?([a-z0-9]+)(?:[^a-z0-9]|$)/i);
-  return m ? m[1].trim().toUpperCase() : '';
+    .match(/(?:^|[^a-z])(?:sec|section)[_ .-]?([a-z0-9]+)(?:[^a-z0-9]|$)/i);
+  if (explicit) return explicit[1].trim().toUpperCase();
+  const trailing = clean.match(/(?:^|[\s_-])([A-Za-z])(?:_marks|\s+marks)?$/i);
+  if (trailing && /^(?:[a-z])$/i.test(trailing[1])) {
+    return trailing[1].toUpperCase();
+  }
+  return '';
 }
 
+const CLASS_ALIAS_MAP: Record<string, string> = {
+  '1': 'i', 'i': 'i', 'class 1': 'class i', 'class i': 'class i',
+  '2': 'ii', 'ii': 'ii', 'class 2': 'class ii', 'class ii': 'class ii',
+  '3': 'iii', 'iii': 'iii', 'class 3': 'class iii', 'class iii': 'class iii',
+  '4': 'iv', 'iv': 'iv', 'class 4': 'class iv', 'class iv': 'class iv',
+  '5': 'v', 'v': 'v', 'class 5': 'class v', 'class v': 'class v',
+  '6': 'vi', 'vi': 'vi', 'class 6': 'class vi', 'class vi': 'class vi',
+  '7': 'vii', 'vii': 'vii', 'class 7': 'class vii', 'class vii': 'class vii',
+  '8': 'viii', 'viii': 'viii', 'class 8': 'class viii', 'class viii': 'class viii',
+  '9': 'ix', 'ix': 'ix', 'class 9': 'class ix', 'class ix': 'class ix',
+  '10': 'x', 'x': 'x', 'class 10': 'class x', 'class x': 'class x',
+  '11': 'xi', 'xi': 'xi', 'class 11': 'class xi', 'class xi': 'class xi',
+  '12': 'xii', 'xii': 'xii', 'class 12': 'class xii', 'class xii': 'class xii',
+  'ecd 1': 'ecd i', 'ecd i': 'ecd i',
+  'ecd 2': 'ecd ii', 'ecd ii': 'ecd ii',
+  'ecd 3': 'ecd iii', 'ecd iii': 'ecd iii',
+  'ecd 4': 'ecd iv', 'ecd iv': 'ecd iv',
+  'ecd 5': 'ecd v', 'ecd v': 'ecd v',
+  'ol1': 'o level 1', 'o-level 1': 'o level 1', 'o level 1': 'o level 1',
+  'ol2': 'o level 2', 'o-level 2': 'o level 2', 'o level 2': 'o level 2',
+};
+
 function resolveClassFromText(raw: string, classes: ClassGrade[]): ClassGrade | undefined {
-  const text = String(raw ?? '').trim().toLowerCase();
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
   if (!text) return undefined;
-  const simplified = text.replace(/\s*\([^)]*\)/g, '').trim();
+  const simplified = text
+    .replace(/\s*\([^)]*\)/g, '')
+    .replace(/\s*[-–—]\s*(?:sec(?:tion)?\s*)?[a-z]$/i, '')
+    .trim();
+  const mapped = CLASS_ALIAS_MAP[simplified] || CLASS_ALIAS_MAP[text] || simplified;
   return classes.find((c) => {
-    const cName = c.name.trim().toLowerCase();
+    const cName = c.name.replace(/\s+/g, ' ').trim().toLowerCase();
     const cSimple = cName.replace(/\s*\([^)]*\)/g, '').trim();
+    const cMapped = CLASS_ALIAS_MAP[cSimple] || cSimple;
     return (
       c.id.toLowerCase() === text ||
       cName === text ||
       cSimple === simplified ||
+      cSimple === mapped ||
+      cMapped === mapped ||
       (simplified && cSimple === `class ${simplified}`)
     );
   });
@@ -886,6 +953,7 @@ export interface ParseExamExcelOptions {
   allowedSections?: string[];
   allClasses?: ClassGrade[];
   targetExams?: Examination[];
+  allStudentsFallback?: Student[];
   sourceFileName?: string;
 }
 
@@ -915,15 +983,17 @@ export async function parseExamMarksExcelFile(
       ? options.allowedSections
       : [sectionId]
   )
-    .map((s) => s.trim().toUpperCase())
+    .map((s) => normalizeSectionCode(s))
     .filter(Boolean);
 
   const isAllSections =
-    sectionId.trim().toUpperCase() === 'ALL' || normalizedAllowed.includes('ALL');
+    normalizeSectionCode(sectionId) === 'ALL' || normalizedAllowed.includes('ALL');
   const allowedSectionSet = new Set(normalizedAllowed.map((s) => s.toLowerCase()));
 
   const matchesAllowedSection = (name: string) => {
     if (isAllSections) return true;
+    const sheetSec = resolveSheetSectionCode(name);
+    if (sheetSec && allowedSectionSet.has(sheetSec.toLowerCase())) return true;
     const lower = name.toLowerCase();
     for (const secLower of allowedSectionSet) {
       if (
@@ -945,19 +1015,26 @@ export async function parseExamMarksExcelFile(
     return !allowedSectionSet.has(sheetSec.toLowerCase());
   };
 
-  // Pick all sheets matching selected section(s) OR group sheets without an explicit unselected section tag
+  // Pick all sheets matching selected section(s) OR group/untagged sheets without an unselected section tag
   const matchingSecSheets = isAllSections
     ? candidateSheets
     : candidateSheets.filter(matchesAllowedSection);
-  const sheetsToRead =
+  const untaggedSheets = isAllSections
+    ? []
+    : candidateSheets.filter((s) => !matchesAllowedSection(s) && !matchesUnselectedSection(s));
+  const combinedSecSheets =
     matchingSecSheets.length > 0
-      ? matchingSecSheets
+      ? Array.from(new Set([...matchingSecSheets, ...untaggedSheets]))
       : candidateSheets.filter((s) => !matchesUnselectedSection(s));
-  const finalSheets = sheetsToRead.length > 0 ? sheetsToRead : [candidateSheets[0]];
+  const finalSheets = combinedSecSheets.length > 0 ? combinedSecSheets : candidateSheets;
 
   const allTargetExams =
     options?.targetExams && options.targetExams.length > 0 ? options.targetExams : [exam];
   const allClasses = options?.allClasses || [];
+  const lookupStudentsPool =
+    options?.allStudentsFallback && options.allStudentsFallback.length > 0
+      ? options.allStudentsFallback
+      : sectionStudents;
 
   // Collect all distinct subject names across targetExams while preserving primary order
   const paperMapByLower = new Map<string, { subjectName: string; totalMarks: number }>();
@@ -984,9 +1061,11 @@ export async function parseExamMarksExcelFile(
     fallbackSecId: string
   ): Examination => {
     const cid = std?.classId || fallbackClassId;
-    const sid = std?.sectionId || fallbackSecId;
+    const sid = normalizeSectionCode(std?.sectionId || fallbackSecId);
     return (
-      allTargetExams.find((ex) => ex.classId === cid && ex.sectionId === sid) ||
+      allTargetExams.find(
+        (ex) => ex.classId === cid && normalizeSectionCode(ex.sectionId) === sid
+      ) ||
       allTargetExams.find((ex) => ex.classId === cid && ex.sectionId === 'ALL') ||
       allTargetExams.find((ex) => ex.classId === cid) ||
       exam
@@ -1040,9 +1119,10 @@ export async function parseExamMarksExcelFile(
     const sectionColIdx = normHeaders.findIndex((h) => h === 'section' || h === 'sec');
 
     const subjectColMap = new Map<string, number>();
+    const normalizedHeaderCells = headerRow.map((cell) => normalizeSubjectHeader(cell));
     orderedAllSubjectNames.forEach((subjName) => {
-      const targetSubj = subjName.trim().toLowerCase();
-      const colIdx = headerRow.findIndex((cell) => normalizeSubjectHeader(cell) === targetSubj);
+      const targetSubj = subjName.replace(/\s+/g, ' ').trim().toLowerCase();
+      const colIdx = normalizedHeaderCells.findIndex((cellNorm) => cellNorm === targetSubj);
       if (colIdx !== -1) {
         subjectColMap.set(subjName, colIdx);
         matchedSubjectSet.add(subjName);
@@ -1057,7 +1137,7 @@ export async function parseExamMarksExcelFile(
       const row = aoa[r] || [];
       const excelRollNo = rollColIdx !== -1 ? String(row[rollColIdx] ?? '').trim() : '';
       const excelAdmissionNo = admColIdx !== -1 ? String(row[admColIdx] ?? '').trim() : '';
-      const excelName = nameColIdx !== -1 ? String(row[nameColIdx] ?? '').trim() : '';
+      const excelName = nameColIdx !== -1 ? String(row[nameColIdx] ?? '').replace(/\s+/g, ' ').trim() : '';
       const rawExcelClass = classColIdx !== -1 ? String(row[classColIdx] ?? '').trim() : '';
       const rawExcelSection = sectionColIdx !== -1 ? String(row[sectionColIdx] ?? '').trim() : '';
 
@@ -1067,41 +1147,54 @@ export async function parseExamMarksExcelFile(
       const resolvedRowClass =
         (rawExcelClass ? resolveClassFromText(rawExcelClass, allClasses) : undefined) || bannerClass;
       const resolvedRowSec =
-        normalizeSectionCode(rawExcelSection) || sheetSectionHint || (isAllSections ? '' : sectionId.toUpperCase());
+        normalizeSectionCode(rawExcelSection) || sheetSectionHint || (isAllSections ? '' : normalizeSectionCode(sectionId));
 
       if (!isAllSections && resolvedRowSec && !allowedSectionSet.has(resolvedRowSec.toLowerCase())) {
         continue;
       }
 
-      // Narrow pool by row class & section when using Roll # or Name to avoid Roll #01 collision across sections
-      const narrowedPool = sectionStudents.filter((s) => {
+      // Narrow pool by row class & normalized section when using Roll # or Name to avoid Roll #01 collision across sections
+      const narrowedPool = lookupStudentsPool.filter((s) => {
         if (resolvedRowClass && s.classId !== resolvedRowClass.id) return false;
-        if (resolvedRowSec && s.sectionId.toUpperCase() !== resolvedRowSec) return false;
+        if (resolvedRowSec && normalizeSectionCode(s.sectionId) !== resolvedRowSec) return false;
         return true;
       });
-      const fallbackPool = narrowedPool.length > 0 ? narrowedPool : sectionStudents;
+      const classOnlyPool = resolvedRowClass
+        ? lookupStudentsPool.filter((s) => s.classId === resolvedRowClass.id)
+        : lookupStudentsPool;
+      const fallbackPool = narrowedPool.length > 0 ? narrowedPool : classOnlyPool;
 
       const errors: string[] = [];
       const warnings: string[] = [];
 
-      const cleanRoll = excelRollNo.replace(/^0+/, '') || excelRollNo;
+      const cleanAdm = excelAdmissionNo.trim().toLowerCase();
+      const strippedAdm = cleanAdm.replace(/^0+/, '') || cleanAdm;
+      const cleanRoll = excelRollNo.replace(/\.0+$/, '').replace(/^0+/, '') || excelRollNo;
+      const cleanName = excelName.toLowerCase();
+
+      const findByAdm = (pool: Student[]) =>
+        cleanAdm
+          ? pool.find((s) => {
+              const sa = s.admissionNo.trim().toLowerCase();
+              return sa === cleanAdm || (sa.replace(/^0+/, '') || sa) === strippedAdm;
+            })
+          : undefined;
+
       const matchedStudent =
-        (excelAdmissionNo
-          ? sectionStudents.find(
-              (s) => s.admissionNo.trim().toLowerCase() === excelAdmissionNo.toLowerCase()
-            )
-          : undefined) ||
+        (narrowedPool.length > 0 ? findByAdm(narrowedPool) : undefined) ||
+        findByAdm(sectionStudents) ||
+        findByAdm(lookupStudentsPool) ||
         (excelRollNo
           ? fallbackPool.find((s) => {
-              const sr = s.rollNo.trim();
+              const sr = s.rollNo.trim().replace(/\.0+$/, '');
               return (
                 sr.toLowerCase() === excelRollNo.toLowerCase() ||
                 (sr.replace(/^0+/, '') || sr) === cleanRoll
               );
             })
           : undefined) ||
-        (excelName
-          ? fallbackPool.find((s) => s.name.trim().toLowerCase() === excelName.toLowerCase())
+        (cleanName
+          ? fallbackPool.find((s) => s.name.replace(/\s+/g, ' ').trim().toLowerCase() === cleanName)
           : undefined) ||
         null;
 
@@ -1110,12 +1203,12 @@ export async function parseExamMarksExcelFile(
           .filter(Boolean)
           .join(' ');
         errors.push(
-          `Student "${excelName || excelRollNo || excelAdmissionNo}"${scopeLabel ? ` (${scopeLabel})` : ''} not found in selected Class/Section scope`
+          `Student "${excelName || excelRollNo || excelAdmissionNo}"${scopeLabel ? ` (${scopeLabel})` : ''} not found in student records`
         );
       }
 
       const studentClassId = matchedStudent?.classId || resolvedRowClass?.id || classId;
-      const studentSectionId = matchedStudent?.sectionId || resolvedRowSec || sectionId;
+      const studentSectionId = normalizeSectionCode(matchedStudent?.sectionId) || resolvedRowSec || normalizeSectionCode(sectionId);
       const studentExam = resolveExamForStudent(matchedStudent, studentClassId, studentSectionId);
       const studentPapers = studentExam.subjects || [];
       const passingPct = studentExam.passingPercentage ?? 60;
@@ -1251,10 +1344,11 @@ export async function parseExamMarksExcelFile(
         Object.values(cells).some((c) => c.attendanceStatus === 'Leave');
       const isValid = errors.length === 0 && Boolean(matchedStudent);
 
-      if (isValid && matchedStudent) {
+      // Save all valid subject cells whenever the student matched (even if 1 other cell had an error)
+      if (matchedStudent) {
         studentPapers.forEach((paper) => {
           const cell = cells[paper.subjectName];
-          if (!cell || !cell.allowed) return;
+          if (!cell || !cell.allowed || cell.error) return;
           if (cell.attendanceStatus !== 'Leave' && cell.obtainedMarks === null) return;
 
           const isLeave = cell.attendanceStatus === 'Leave';
@@ -1262,11 +1356,13 @@ export async function parseExamMarksExcelFile(
           const isLow = !isLeave && cell.percentage !== null && cell.percentage < passingPct;
           recordsToSave.push({
             examinationId: studentExam.id,
+            examName: studentExam.name,
+            examCategory: studentExam.category,
             studentId: matchedStudent.id,
             studentName: matchedStudent.name,
             rollNo: matchedStudent.rollNo,
             classId: matchedStudent.classId,
-            sectionId: matchedStudent.sectionId,
+            sectionId: normalizeSectionCode(matchedStudent.sectionId) || studentSectionId,
             subjectName: paper.subjectName,
             totalMarks: paper.totalMarks,
             obtainedMarks: isLeave ? null : cell.obtainedMarks,
@@ -1342,7 +1438,7 @@ export async function parseExamMarksExcelFile(
     lockedSubjectColumns,
     rows: parsedRows,
     recordsToSave,
-    validStudentsCount: parsedRows.filter((r) => r.isValid && r.enteredSubjectsCount > 0).length,
+    validStudentsCount: parsedRows.filter((r) => Boolean(r.matchedStudent) && r.enteredSubjectsCount > 0).length,
     errorRowsCount: parsedRows.filter((r) => r.errors.length > 0).length,
   };
 }
@@ -1354,7 +1450,8 @@ export async function parseMultipleExamMarksFiles(
   scopedStudents: Student[],
   selectedSections: string[],
   canEditSubjectFn: (subjectName: string, classId: string, sectionId: string) => boolean,
-  currentUser: User | null
+  currentUser: User | null,
+  allStudentsFallback?: Student[]
 ): Promise<ParsedExamWorkbookResult> {
   if (files.length === 0) {
     throw new Error('Please select at least one filled Excel (.xlsx) file.');
@@ -1386,6 +1483,7 @@ export async function parseMultipleExamMarksFiles(
           allowedSections: selectedSections.length > 0 ? selectedSections : ['ALL'],
           allClasses,
           targetExams,
+          allStudentsFallback,
           sourceFileName: file.name,
         }
       );
@@ -1396,7 +1494,7 @@ export async function parseMultipleExamMarksFiles(
       res.lockedSubjectColumns.forEach((s) => lockedSubjectSet.add(s));
       combinedRows.push(...res.rows);
       res.recordsToSave.forEach((rec) => {
-        const key = `${rec.examinationId}::${rec.studentId}::${rec.subjectName.toLowerCase()}`;
+        const key = `${rec.examinationId}::${rec.studentId}::${rec.subjectName.trim().toLowerCase()}`;
         dedupedRecordsMap.set(key, rec);
       });
     } catch (err: any) {
@@ -1408,14 +1506,17 @@ export async function parseMultipleExamMarksFiles(
     throw new Error(fileErrors[0] || 'No readable student marks found in the uploaded file(s).');
   }
 
+  // Surface any error rows at the top of the preview so nothing is hidden at the bottom
+  combinedRows.sort((a, b) => (b.errors.length > 0 ? 1 : 0) - (a.errors.length > 0 ? 1 : 0));
+
   const recordsToSave = Array.from(dedupedRecordsMap.values());
   const matchedSubjectNames = Array.from(matchedSubjectSet);
   const missingSubjectColumns = Array.from(missingSubjectSet).filter((s) => !matchedSubjectSet.has(s));
 
   const classSectionCounts = new Map<string, number>();
   combinedRows.forEach((r) => {
-    if (r.isValid && r.enteredSubjectsCount > 0 && r.matchedStudent) {
-      const lbl = `${r.matchedStudent.className} - Sec ${r.matchedStudent.sectionId}`;
+    if (r.matchedStudent && r.enteredSubjectsCount > 0) {
+      const lbl = `${r.matchedStudent.className} - Sec ${normalizeSectionCode(r.matchedStudent.sectionId) || r.matchedStudent.sectionId}`;
       classSectionCounts.set(lbl, (classSectionCounts.get(lbl) || 0) + 1);
     }
   });
@@ -1431,7 +1532,7 @@ export async function parseMultipleExamMarksFiles(
     lockedSubjectColumns: Array.from(lockedSubjectSet),
     rows: combinedRows,
     recordsToSave,
-    validStudentsCount: combinedRows.filter((r) => r.isValid && r.enteredSubjectsCount > 0).length,
+    validStudentsCount: combinedRows.filter((r) => Boolean(r.matchedStudent) && r.enteredSubjectsCount > 0).length,
     errorRowsCount: combinedRows.filter((r) => r.errors.length > 0).length,
     scopeSummary: fileErrors.length > 0 ? `${scopeSummary} | Warnings: ${fileErrors.join('; ')}` : scopeSummary,
   };

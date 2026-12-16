@@ -232,28 +232,38 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
       ? selectedSubjectFilter
       : 'ALL';
 
+  const siblingExams = useMemo(() => {
+    if (!activeExam || selectedSectionId !== 'ALL') return undefined;
+    return classExams.filter(
+      (ex) =>
+        ex.name.trim().toLowerCase() === activeExam.name.trim().toLowerCase() &&
+        ex.category === activeExam.category
+    );
+  }, [activeExam, classExams, selectedSectionId]);
+
   const consolidatedPreview = useMemo(() => {
     if (!activeExam) return null;
     const activeScoped = matchedStudent
       ? [matchedStudent]
-      : scopedStudents.filter((s) => s.status === 'Active');
-    return computeConsolidatedClassResult(activeExam, activeScoped, marks);
-  }, [activeExam, scopedStudents, matchedStudent, marks]);
+      : scopedStudents.filter((s) => String(s.status || 'Active').toLowerCase() !== 'inactive');
+    return computeConsolidatedClassResult(activeExam, activeScoped, marks, siblingExams);
+  }, [activeExam, scopedStudents, matchedStudent, marks, siblingExams]);
 
   const subjectPreview = useMemo(() => {
     if (!activeExam || effectiveSubject === 'ALL') return null;
     const paper = examPapers.find((p) => p.subjectName === effectiveSubject);
     const activeScoped = matchedStudent
       ? [matchedStudent]
-      : scopedStudents.filter((s) => s.status === 'Active');
+      : scopedStudents.filter((s) => String(s.status || 'Active').toLowerCase() !== 'inactive');
     return computeSubjectWiseResult(
       activeExam,
       effectiveSubject,
       paper?.totalMarks || 100,
       activeScoped,
-      marks
+      marks,
+      siblingExams
     );
-  }, [activeExam, effectiveSubject, examPapers, scopedStudents, matchedStudent, marks]);
+  }, [activeExam, effectiveSubject, examPapers, scopedStudents, matchedStudent, marks, siblingExams]);
 
   const genericReportData = useMemo(() => {
     if (isExamResultReport) return null;

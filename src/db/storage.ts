@@ -30,6 +30,7 @@ import {
   deleteStudentFromSupabase,
   syncAttendanceToSupabase,
   syncMarksToSupabase,
+  deleteMarksFromSupabase,
   syncDailyMonitoringToSupabase,
   syncComplaintsToSupabase,
   syncExaminationsToSupabase,
@@ -707,26 +708,36 @@ export class StorageService {
   static saveBulkMarks(marksRecords: Omit<StudentMarkRecord, 'id'>[]): void {
     const current = this.getMarks();
     const exams = this.getExaminations();
-    const updated = [...current];
+
+    // Deduplicate existing entries cleanly by (examinationId, studentId, lowercase trimmed subjectName)
+    const dedupMap = new Map<string, StudentMarkRecord>();
+    current.forEach((m) => {
+      const cleanSubj = String(m.subjectName || '').trim();
+      const key = `${m.examinationId}::${m.studentId}::${cleanSubj.toLowerCase()}`;
+      dedupMap.set(key, { ...m, subjectName: cleanSubj });
+    });
+
+    const touchedRecords: StudentMarkRecord[] = [];
+    const examById = new Map(exams.map((e) => [e.id, e]));
 
     marksRecords.forEach((item) => {
-      const linkedExam = exams.find((e) => e.id === item.examinationId);
+      const linkedExam = examById.get(item.examinationId);
+      const cleanSubj = String(item.subjectName || '').trim();
       const enrichedItem = {
         ...item,
+        subjectName: cleanSubj,
         examName: item.examName || linkedExam?.name,
         examCategory: item.examCategory || linkedExam?.category,
       };
-      const idx = updated.findIndex(
-        (m) =>
-          m.examinationId === enrichedItem.examinationId &&
-          m.studentId === enrichedItem.studentId &&
-          m.subjectName === enrichedItem.subjectName
-      );
-      if (idx !== -1) {
-        // Track edit history
-        const prev = updated[idx];
-        const editHistory = prev.editHistory || [];
-        if (prev.obtainedMarks !== enrichedItem.obtainedMarks) {
+      const key = `${enrichedItem.examinationId}::${enrichedItem.studentId}::${cleanSubj.toLowerCase()}`;
+      const prev = dedupMap.get(key);
+
+      if (prev) {
+        const editHistory = [...(prev.editHistory || [])];
+        if (
+          prev.obtainedMarks !== enrichedItem.obtainedMarks ||
+          prev.attendanceStatus !== enrichedItem.attendanceStatus
+        ) {
           editHistory.push({
             editedBy: enrichedItem.teacherName,
             editedAt: new Date().toISOString(),
@@ -734,22 +745,49 @@ export class StorageService {
             newMarks: enrichedItem.obtainedMarks,
           });
         }
-        updated[idx] = {
+        const replaced: StudentMarkRecord = {
           ...enrichedItem,
           id: prev.id,
           editHistory,
         };
+        dedupMap.set(key, replaced);
+        touchedRecords.push(replaced);
       } else {
-        updated.push({
+        const subjSlug = cleanSubj.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        const created: StudentMarkRecord = {
           ...enrichedItem,
-          id: 'mrk-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
-        });
+          id: `mrk-${enrichedItem.examinationId}-${enrichedItem.studentId}-${subjSlug}`.replace(
+            /[^a-zA-Z0-9_-]/g,
+            '_'
+          ),
+        };
+        dedupMap.set(key, created);
+        touchedRecords.push(created);
       }
     });
 
-    this.saveMarks(updated);
-    syncMarksToSupabase(updated).catch(() => {});
+    this.saveMarks(Array.from(dedupMap.values()));
+    if (touchedRecords.length > 0) {
+      syncMarksToSupabase(touchedRecords).catch(() => {});
+    }
     emitCloudSyncEvent([STORAGE_KEYS.MARKS]);
+  }
+
+  static clearMarksForClasses(classIds: string[], examinationIds?: string[]): number {
+    if (!classIds || classIds.length === 0) return 0;
+    const classSet = new Set(classIds);
+    const examSet = examinationIds && examinationIds.length > 0 ? new Set(examinationIds) : null;
+    const current = this.getMarks();
+    const remaining = current.filter((m) => {
+      if (!classSet.has(m.classId)) return true;
+      if (examSet && !examSet.has(m.examinationId)) return true;
+      return false;
+    });
+    const removedCount = current.length - remaining.length;
+    this.saveMarks(remaining);
+    deleteMarksFromSupabase(classIds, examinationIds).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.MARKS]);
+    return removedCount;
   }
 
   // Health and Hygiene

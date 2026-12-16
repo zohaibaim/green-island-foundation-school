@@ -902,61 +902,161 @@ export async function syncMarksToSupabase(marks: StudentMarkRecord[]): Promise<v
   try {
     const localExams = readLocalArray<Examination>(PORTAL_STORAGE_KEYS.EXAMINATIONS);
     const activeExamIds = new Set(localExams.map((e) => e.id));
+    const examById = new Map(localExams.map((e) => [e.id, e]));
 
-    const buildRows = (includeExamMetaCols: boolean) =>
-      marks.map((m) => {
-        const hasActiveExam = Boolean(m.examinationId && activeExamIds.has(m.examinationId));
-        const base: Record<string, any> = {
-          id: m.id || `mrk-${m.examinationId || 'archived'}-${m.studentId}-${m.subjectName}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-          examination_id: hasActiveExam ? m.examinationId : null,
-          student_id: m.studentId,
-          student_name: m.studentName,
-          roll_no: String(m.rollNo),
-          class_id: m.classId,
-          section_id: m.sectionId,
-          subject_name: m.subjectName,
-          total_marks: m.totalMarks,
-          obtained_marks: m.obtainedMarks !== null && m.obtainedMarks !== undefined ? m.obtainedMarks : null,
-          percentage: m.percentage !== null && m.percentage !== undefined ? m.percentage : null,
-          grade: m.grade || 'N/A',
-          remarks: m.remarks || null,
-          teacher_id: m.teacherId || null,
-          teacher_name: m.teacherName || null,
-          date: normalizeDate(m.date),
-          edit_history: m.editHistory || [],
-        };
-        if (includeExamMetaCols) {
-          const matchedExam = localExams.find((e) => e.id === m.examinationId);
-          base.exam_name = m.examName || matchedExam?.name || null;
-          base.exam_category = m.examCategory || matchedExam?.category || null;
+    // Deduplicate marks in memory by (examination_id | archived, student_id, lowercase subject)
+    const dedupedMap = new Map<string, StudentMarkRecord>();
+    marks.forEach((m) => {
+      const hasActiveExam = Boolean(m.examinationId && activeExamIds.has(m.examinationId));
+      const key = `${hasActiveExam ? m.examinationId : 'archived'}::${m.studentId}::${String(m.subjectName || '').trim().toLowerCase()}`;
+      dedupedMap.set(key, m);
+    });
+    const dedupedMarks = Array.from(dedupedMap.values());
+
+    const buildRow = (m: StudentMarkRecord, includeExamMetaCols: boolean): Record<string, any> => {
+      const hasActiveExam = Boolean(m.examinationId && activeExamIds.has(m.examinationId));
+      const cleanSubj = String(m.subjectName || '').trim();
+      const base: Record<string, any> = {
+        id:
+          m.id ||
+          `mrk-${hasActiveExam ? m.examinationId : 'archived'}-${m.studentId}-${cleanSubj}`.replace(
+            /[^a-zA-Z0-9_-]/g,
+            '_'
+          ),
+        examination_id: hasActiveExam ? m.examinationId : null,
+        student_id: m.studentId,
+        student_name: m.studentName,
+        roll_no: String(m.rollNo),
+        class_id: m.classId,
+        section_id: m.sectionId,
+        subject_name: cleanSubj,
+        total_marks: m.totalMarks,
+        obtained_marks:
+          m.obtainedMarks !== null && m.obtainedMarks !== undefined ? m.obtainedMarks : null,
+        percentage: m.percentage !== null && m.percentage !== undefined ? m.percentage : null,
+        grade: m.grade || 'N/A',
+        remarks: m.remarks || null,
+        teacher_id: m.teacherId || null,
+        teacher_name: m.teacherName || null,
+        date: normalizeDate(m.date),
+        edit_history: m.editHistory || [],
+      };
+      if (includeExamMetaCols) {
+        const matchedExam = examById.get(m.examinationId);
+        base.exam_name = m.examName || matchedExam?.name || null;
+        base.exam_category = m.examCategory || matchedExam?.category || null;
+      }
+      return base;
+    };
+
+    const activeMarks = dedupedMarks.filter((m) => Boolean(m.examinationId && activeExamIds.has(m.examinationId)));
+    const archivedMarks = dedupedMarks.filter((m) => !Boolean(m.examinationId && activeExamIds.has(m.examinationId)));
+
+    let fkSyncedOnce = false;
+    const upsertBatchWithFallback = async (
+      batch: StudentMarkRecord[],
+      conflictTarget: 'examination_id,student_id,subject_name' | 'id'
+    ) => {
+      if (batch.length === 0) return;
+      let includeMeta = true;
+      let activeConflict = conflictTarget;
+
+      const tryUpsert = async (rows: Record<string, any>[], onConflict: string) =>
+        client.from('student_marks').upsert(rows, { onConflict });
+
+      let { error } = await tryUpsert(
+        batch.map((m) => buildRow(m, includeMeta)),
+        activeConflict
+      );
+
+      if (isMissingColumnError(error)) {
+        includeMeta = false;
+        const retryMeta = await tryUpsert(
+          batch.map((m) => buildRow(m, false)),
+          activeConflict
+        );
+        error = retryMeta.error;
+      }
+
+      if (isForeignKeyError(error) && !fkSyncedOnce) {
+        fkSyncedOnce = true;
+        const localStudents = readLocalArray<Student>(PORTAL_STORAGE_KEYS.STUDENTS);
+        if (localExams.length > 0) await syncExaminationsToSupabase(localExams);
+        if (localStudents.length > 0) await syncStudentsToSupabase(localStudents);
+        const retryFk = await tryUpsert(
+          batch.map((m) => buildRow(m, includeMeta)),
+          activeConflict
+        );
+        error = retryFk.error;
+      }
+
+      // If Supabase schema doesn't match composite constraint name, fallback cleanly to id + per-row natural update
+      if (error && activeConflict !== 'id') {
+        activeConflict = 'id';
+        const retryId = await tryUpsert(
+          batch.map((m) => buildRow(m, includeMeta)),
+          'id'
+        );
+        error = retryId.error;
+      }
+
+      // If id upsert hit a 23505 composite unique collision on existing rows with different IDs, update row-by-row by natural key
+      if (error && (error.code === '23505' || /duplicate key|unique constraint/i.test(error.message || ''))) {
+        for (const m of batch) {
+          const payload = buildRow(m, includeMeta);
+          if (payload.examination_id) {
+            const { data: existingRow } = await client
+              .from('student_marks')
+              .select('id')
+              .eq('examination_id', payload.examination_id)
+              .eq('student_id', payload.student_id)
+              .ilike('subject_name', payload.subject_name)
+              .maybeSingle();
+            if (existingRow?.id) {
+              const { id: _dropId, ...updateFields } = payload;
+              await client.from('student_marks').update(updateFields).eq('id', existingRow.id);
+              continue;
+            }
+          }
+          await client.from('student_marks').upsert([payload], { onConflict: 'id' });
         }
-        return base;
-      });
+        error = null;
+      }
 
-    let { error } = await client
-      .from('student_marks')
-      .upsert(buildRows(true), { onConflict: 'id' });
+      if (error) {
+        console.warn('Supabase marks batch upsert error:', error.message);
+      }
+    };
 
-    if (isMissingColumnError(error)) {
-      const retryMeta = await client
-        .from('student_marks')
-        .upsert(buildRows(false), { onConflict: 'id' });
-      error = retryMeta.error;
+    const BATCH_SIZE = 200;
+    for (let i = 0; i < activeMarks.length; i += BATCH_SIZE) {
+      await upsertBatchWithFallback(activeMarks.slice(i, i + BATCH_SIZE), 'examination_id,student_id,subject_name');
     }
-
-    if (isForeignKeyError(error)) {
-      const localStudents = readLocalArray<Student>(PORTAL_STORAGE_KEYS.STUDENTS);
-      if (localExams.length > 0) await syncExaminationsToSupabase(localExams);
-      if (localStudents.length > 0) await syncStudentsToSupabase(localStudents);
-      const retry = await client
-        .from('student_marks')
-        .upsert(buildRows(false), { onConflict: 'id' });
-      error = retry.error;
+    for (let i = 0; i < archivedMarks.length; i += BATCH_SIZE) {
+      await upsertBatchWithFallback(archivedMarks.slice(i, i + BATCH_SIZE), 'id');
     }
-
-    if (error) console.warn('Supabase marks upsert error:', error.message);
   } catch (e) {
     console.warn('Failed syncing marks to Supabase:', e);
+  } finally {
+    markPushEnd(PORTAL_STORAGE_KEYS.MARKS);
+  }
+}
+
+export async function deleteMarksFromSupabase(classIds: string[], examinationIds?: string[]): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client || !classIds || classIds.length === 0) return;
+  markPushStart(PORTAL_STORAGE_KEYS.MARKS);
+  try {
+    let query = client.from('student_marks').delete().in('class_id', classIds);
+    if (examinationIds && examinationIds.length > 0) {
+      query = query.in('examination_id', examinationIds);
+    }
+    const { error } = await query;
+    if (error) {
+      console.warn('Supabase delete marks error:', error.message);
+    }
+  } catch (e) {
+    console.warn('Failed deleting marks from Supabase:', e);
   } finally {
     markPushEnd(PORTAL_STORAGE_KEYS.MARKS);
   }
@@ -1191,7 +1291,34 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
   const changedKeys: string[] = [];
 
   try {
-    // Pull core tables in parallel
+    const fetchAllRows = async <T = any>(
+      tableName: string,
+      orderCol?: string,
+      ascending = true
+    ): Promise<{ data: T[] | null; error: any }> => {
+      const PAGE_SIZE = 1000;
+      const allRows: T[] = [];
+      let from = 0;
+
+      while (true) {
+        let query = client.from(tableName).select('*');
+        if (orderCol) {
+          query = query.order(orderCol, { ascending }).order('id', { ascending: true });
+        }
+        const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
+        if (error) {
+          return { data: allRows.length > 0 ? allRows : null, error };
+        }
+        if (!data || data.length === 0) break;
+        allRows.push(...(data as T[]));
+        if (data.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+
+      return { data: allRows, error: null };
+    };
+
+    // Pull core tables in parallel (paginated past PostgREST 1000-row cap)
     const [
       profilesRes,
       classesRes,
@@ -1204,16 +1331,16 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
       marksRes,
       meetingsRes,
     ] = await Promise.all([
-      client.from('profiles').select('*'),
+      fetchAllRows('profiles'),
       client.from('classes').select('*').order('display_order', { ascending: true }),
-      client.from('subjects').select('*'),
-      client.from('students').select('*').order('created_at', { ascending: true }),
-      client.from('attendance').select('*'),
-      client.from('daily_monitoring').select('*'),
-      client.from('complaints').select('*').order('created_at', { ascending: false }),
-      client.from('examinations').select('*').order('created_at', { ascending: true }),
-      client.from('student_marks').select('*'),
-      client.from('parent_meetings').select('*').order('created_at', { ascending: false }),
+      fetchAllRows('subjects'),
+      fetchAllRows('students', 'created_at', true),
+      fetchAllRows('attendance', 'date', true),
+      fetchAllRows('daily_monitoring', 'created_at', true),
+      fetchAllRows('complaints', 'created_at', false),
+      fetchAllRows('examinations', 'created_at', true),
+      fetchAllRows('student_marks', 'date', true),
+      fetchAllRows('parent_meetings', 'created_at', false),
     ]);
 
     // 1. Profiles
@@ -1441,11 +1568,12 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
       }
     }
 
-    // 9. Student Marks
+    // 9. Student Marks (deduplicated by examination + student + subject)
     if (!marksRes.error && marksRes.data) {
       const existingLocalMarks = readLocalArray<StudentMarkRecord>(PORTAL_STORAGE_KEYS.MARKS);
       const localMarkById = new Map(existingLocalMarks.map((lm) => [lm.id, lm]));
-      const mappedMarks: StudentMarkRecord[] = marksRes.data.map((m: any) => {
+      const dedupedCloudMarks = new Map<string, StudentMarkRecord>();
+      marksRes.data.forEach((m: any) => {
         const localPrev = localMarkById.get(m.id);
         const gradeStr = String(m.grade || '').trim();
         const derivedStatus: StudentMarkRecord['attendanceStatus'] = /^(leave|lv)$/i.test(gradeStr)
@@ -1455,7 +1583,7 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
           : m.obtained_marks !== null && m.obtained_marks !== undefined
           ? 'Present'
           : localPrev?.attendanceStatus;
-        return {
+        const record: StudentMarkRecord = {
           id: m.id,
           examinationId: m.examination_id || localPrev?.examinationId || `archived-${m.date || 'exam'}`,
           examName: m.exam_name || localPrev?.examName,
@@ -1487,8 +1615,10 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
           date: m.date,
           editHistory: Array.isArray(m.edit_history) ? m.edit_history : [],
         };
+        const dedupeKey = `${record.examinationId}::${record.studentId}::${record.subjectName.trim().toLowerCase()}`;
+        dedupedCloudMarks.set(dedupeKey, record);
       });
-      writeIfChanged(PORTAL_STORAGE_KEYS.MARKS, mappedMarks, changedKeys);
+      writeIfChanged(PORTAL_STORAGE_KEYS.MARKS, Array.from(dedupedCloudMarks.values()), changedKeys);
     }
 
     // 10. Parent Meetings
@@ -1518,7 +1648,7 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
 
     // 11. Optional Extended Tables (skip quietly if not yet created in Supabase)
     if (!missingOptionalTables.has('health_records')) {
-      const hRes = await client.from('health_records').select('*');
+      const hRes = await fetchAllRows('health_records', 'date', false);
       if (isMissingTableError(hRes.error)) {
         missingOptionalTables.add('health_records');
       } else if (!hRes.error && hRes.data) {
@@ -1539,7 +1669,7 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
     }
 
     if (!missingOptionalTables.has('uniform_records')) {
-      const uRes = await client.from('uniform_records').select('*');
+      const uRes = await fetchAllRows('uniform_records', 'date', false);
       if (isMissingTableError(uRes.error)) {
         missingOptionalTables.add('uniform_records');
       } else if (!uRes.error && uRes.data) {
@@ -1563,7 +1693,7 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
     }
 
     if (!missingOptionalTables.has('teacher_observations')) {
-      const oRes = await client.from('teacher_observations').select('*');
+      const oRes = await fetchAllRows('teacher_observations', 'date', false);
       if (isMissingTableError(oRes.error)) {
         missingOptionalTables.add('teacher_observations');
       } else if (!oRes.error && oRes.data) {

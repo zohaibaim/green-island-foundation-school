@@ -34,6 +34,10 @@ import {
   getMarkExactPercentage,
   normalizeSectionCode,
 } from '../../utils/examExcelUtils';
+import {
+  parseStudentWorkbookRows,
+  resolveStudentClassAndSection,
+} from '../../utils/studentExcelUtils';
 
 type StudentPayload = Omit<Student, 'id' | 'createdAt' | 'updatedAt'>;
 
@@ -150,14 +154,25 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
     return str;
   };
 
-  // Case-insensitive & alias-friendly column lookup
+  // Case-insensitive & alias-friendly column lookup (ignores *, _, :, ., /, whitespace)
   const getCell = (row: Record<string, any>, aliases: string[]): any => {
+    const normKey = (s: string) =>
+      s
+        .trim()
+        .toLowerCase()
+        .replace(/['’]/g, '')
+        .replace(/[\s_*:./-]+/g, ' ')
+        .trim();
     const normalizedKeys = new Map<string, any>();
     Object.keys(row).forEach((k) => {
-      normalizedKeys.set(k.trim().toLowerCase().replace(/[\s_*]+/g, ' '), row[k]);
+      if (k.startsWith('__')) return;
+      const nk = normKey(k);
+      if (nk && !normalizedKeys.has(nk)) {
+        normalizedKeys.set(nk, row[k]);
+      }
     });
     for (const alias of aliases) {
-      const norm = alias.trim().toLowerCase().replace(/[\s_*]+/g, ' ');
+      const norm = normKey(alias);
       if (normalizedKeys.has(norm)) {
         const v = normalizedKeys.get(norm);
         if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -166,41 +181,6 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
       }
     }
     return '';
-  };
-
-  // Resolve Class string from Excel (handles "Class IX", "IX", "9", "Class 9", "O Level 1", "OL1", etc.)
-  const resolveClassFromExcel = (rawClassVal: any) => {
-    const val = String(rawClassVal ?? '').trim();
-    if (!val) {
-      return classes.find((c) => c.id === selectedClassId) || classes[0];
-    }
-    const lower = val.toLowerCase().replace(/\s+/g, ' ');
-    const romanMap: Record<string, string> = {
-      '1': 'i', 'i': 'i', 'class 1': 'class i', 'class i': 'class i',
-      '2': 'ii', 'ii': 'ii', 'class 2': 'class ii', 'class ii': 'class ii',
-      '3': 'iii', 'iii': 'iii', 'class 3': 'class iii', 'class iii': 'class iii',
-      '4': 'iv', 'iv': 'iv', 'class 4': 'class iv', 'class iv': 'class iv',
-      '5': 'v', 'v': 'v', 'class 5': 'class v', 'class v': 'class v',
-      '6': 'vi', 'vi': 'vi', 'class 6': 'class vi', 'class vi': 'class vi',
-      '7': 'vii', 'vii': 'vii', 'class 7': 'class vii', 'class vii': 'class vii',
-      '8': 'viii', 'viii': 'viii', 'class 8': 'class viii', 'class viii': 'class viii',
-      '9': 'ix', 'ix': 'ix', 'class 9': 'class ix', 'class ix': 'class ix',
-      '10': 'x', 'x': 'x', 'class 10': 'class x', 'class x': 'class x',
-      'ol1': 'o level 1', 'o-level 1': 'o level 1', 'o level 1': 'o level 1',
-      'ol2': 'o level 2', 'o-level 2': 'o level 2', 'o level 2': 'o level 2',
-    };
-
-    const normalized = romanMap[lower] || lower;
-    const matched = classes.find((c) => {
-      const cname = c.name.toLowerCase();
-      return (
-        cname === lower ||
-        cname === normalized ||
-        cname.replace('class ', '') === normalized ||
-        c.id.toLowerCase() === lower
-      );
-    });
-    return matched || null;
   };
 
   // Re-evaluate validation across current student payloads
@@ -214,27 +194,35 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
       if (!payload.name.trim()) errors.push('Student Full Name required');
       if (!payload.fatherName.trim()) errors.push('Father Name required');
       if (!payload.rollNo.trim()) errors.push('Roll Number required');
-      if (!payload.classId) errors.push('Valid Class required');
+      if (!payload.classId) {
+        errors.push(
+          payload.className && payload.className !== 'Unrecognized Class'
+            ? `Unrecognized Class "${payload.className}" (select valid class)`
+            : 'Valid Class required'
+        );
+      }
       if (!payload.sectionId) errors.push('Valid Section required');
 
       const admKey = payload.admissionNo.trim().toLowerCase();
       const rollKey = `${payload.classId}|${payload.sectionId}|${payload.rollNo.trim().toLowerCase()}`;
 
       const dupAdmDb = Boolean(admKey) && dbStudents.some((s) => s.admissionNo.trim().toLowerCase() === admKey);
-      const dupRollDb = dbStudents.some(
-        (s) =>
-          s.classId === payload.classId &&
-          s.sectionId.toUpperCase() === payload.sectionId.toUpperCase() &&
-          s.rollNo.trim().toLowerCase() === payload.rollNo.trim().toLowerCase()
-      );
+      const dupRollDb =
+        Boolean(payload.classId) &&
+        dbStudents.some(
+          (s) =>
+            s.classId === payload.classId &&
+            s.sectionId.toUpperCase() === payload.sectionId.toUpperCase() &&
+            s.rollNo.trim().toLowerCase() === payload.rollNo.trim().toLowerCase()
+        );
       const dupAdmBatch = Boolean(admKey) && seenAdm.has(admKey);
-      const dupRollBatch = seenClassRoll.has(rollKey);
+      const dupRollBatch = Boolean(payload.classId) && seenClassRoll.has(rollKey);
 
       if (dupAdmDb || dupAdmBatch) errors.push(`Duplicate Admission No (${payload.admissionNo})`);
       if (dupRollDb || dupRollBatch) errors.push(`Roll #${payload.rollNo} duplicate in ${payload.className}-${payload.sectionId}`);
 
       if (admKey) seenAdm.add(admKey);
-      seenClassRoll.add(rollKey);
+      if (payload.classId) seenClassRoll.add(rollKey);
 
       return {
         data: payload,
@@ -398,13 +386,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
     reader.onload = async (evt) => {
       try {
         const buffer = evt.target?.result as ArrayBuffer;
-        const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
-        const wsName = wb.SheetNames[0];
-        const ws = wb.Sheets[wsName];
-        const data = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false }) as any[];
-        const nonEmptyRows = data.filter((r) =>
-          Object.values(r).some((v) => v !== undefined && v !== null && String(v).trim() !== '')
-        );
+        const nonEmptyRows = parseStudentWorkbookRows(buffer, classes);
         if (nonEmptyRows.length === 0) {
           setParseError('The uploaded Excel file appears empty. Please enter student rows under the headings and re-upload.');
           setIsParsing(false);
@@ -424,7 +406,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
             ).trim();
             extractedHints[idx] = rawPhotoCell.toLowerCase();
 
-            let resolvedPhoto = embeddedPhotos.get(excelRowIdx) || '';
+            let resolvedPhoto = row.__sheetIdx === 0 ? embeddedPhotos.get(excelRowIdx) || '' : '';
             if (resolvedPhoto) {
               extractedFileNames[idx] = rawPhotoCell || `excel_photo_row_${idx + 1}.jpg`;
             } else if (/^https?:\/\//i.test(rawPhotoCell) || /^data:image\//i.test(rawPhotoCell)) {
@@ -469,21 +451,35 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
     const today = new Date().toISOString().split('T')[0];
 
     const payloads: StudentPayload[] = rows.map((row: any, idx: number) => {
-      const rawClass = getCell(row, ['Class', 'Class Name', 'Grade', 'ClassName']);
-      const rawSection = getCell(row, ['Section', 'Sec', 'Section Name', 'SectionName']);
-      const resolvedCls = resolveClassFromExcel(rawClass);
-      const fallbackCls = classes.find((c) => c.id === selectedClassId) || classes[0];
-      const finalCls = resolvedCls || fallbackCls;
+      const rawClass = getCell(row, ['Class', 'Class Name', 'Grade', 'ClassName', 'Class Grade', 'Std', 'Standard']);
+      const rawSection = getCell(row, ['Section', 'Sec', 'Section Name', 'SectionName', 'Section Code']);
+      const clsResolution = resolveStudentClassAndSection(
+        rawClass,
+        classes,
+        selectedClassId,
+        row.__sheetClassHint
+      );
+      const finalCls = clsResolution.classObj;
 
-      const cleanSectionRaw = String(rawSection || selectedSectionId || 'A')
-        .trim()
-        .toUpperCase()
-        .replace(/^SECTION\s+/i, '');
-      const finalSectionId = cleanSectionRaw || finalCls?.sections[0] || 'A';
+      const explicitSectionNorm = normalizeSectionCode(String(rawSection || ''));
+      const sheetSectionNorm = normalizeSectionCode(String(row.__sheetSectionHint || ''));
+      const chosenSectionRaw =
+        explicitSectionNorm ||
+        clsResolution.extractedSection ||
+        sheetSectionNorm ||
+        (finalCls && finalCls.sections.includes(selectedSectionId)
+          ? selectedSectionId
+          : finalCls?.sections[0] || selectedSectionId || 'A');
+
+      // Match section casing against configured sections of the target class when possible
+      const matchedClassSec = finalCls?.sections.find(
+        (sec) => normalizeSectionCode(sec).toLowerCase() === chosenSectionRaw.toLowerCase()
+      );
+      const finalSectionId = matchedClassSec || chosenSectionRaw || 'A';
 
       const name = String(getCell(row, ['Student Full Name', 'Student Name', 'Full Name', 'Name', 'StudentName'])).trim();
-      const fatherName = String(getCell(row, ['Father Name', "Father's Name", 'Father', 'FatherName'])).trim();
-      const motherName = String(getCell(row, ['Mother Name', "Mother's Name", 'Mother', 'MotherName'])).trim();
+      const fatherName = String(getCell(row, ['Father Name', "Father's Name", 'Fathers Name', 'Father', 'FatherName'])).trim();
+      const motherName = String(getCell(row, ['Mother Name', "Mother's Name", 'Mothers Name', 'Mother', 'MotherName'])).trim();
       const guardianName = String(getCell(row, ['Guardian Name', 'Guardian'])).trim() || fatherName;
 
       const rollNo = String(
@@ -539,9 +535,9 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
         gender,
         admissionDate,
         academicYear: rowAcademicYear,
-        classId: finalCls?.id || selectedClassId,
+        classId: finalCls ? finalCls.id : '',
         sectionId: finalSectionId,
-        className: finalCls?.name || (String(rawClass) || 'Class IX'),
+        className: finalCls ? finalCls.name : clsResolution.unrecognizedClassText || 'Unrecognized Class',
         sectionName: `Section ${finalSectionId}`,
         previousSchool: previousSchool || undefined,
         parentContact,
@@ -678,13 +674,8 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
 
   // Confirm Import & Save All Valid Students
   const handleConfirmImport = () => {
-    const added: Student[] = [];
-    validatedStudents.forEach((item) => {
-      if (item.isValid) {
-        const created = StorageService.addStudent(item.data);
-        added.push(created);
-      }
-    });
+    const validPayloads = validatedStudents.filter((item) => item.isValid).map((item) => item.data);
+    const added = StorageService.addStudentsBatch(validPayloads);
 
     setImportedStudents(added);
     setStep(3);
@@ -756,6 +747,17 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
   };
 
   const selClass = classes.find((c) => c.id === selectedClassId) || classes[0];
+
+  const studentClassSectionBreakdown = useMemo(() => {
+    const counts = new Map<string, number>();
+    validatedStudents.forEach((item) => {
+      const label = item.data.classId
+        ? `${item.data.className} - Sec ${item.data.sectionId}`
+        : `Unrecognized (${item.data.className || 'Blank'})`;
+      counts.set(label, (counts.get(label) || 0) + 1);
+    });
+    return Array.from(counts.entries());
+  }, [validatedStudents]);
 
   // Exam Marks computed helpers (Multi-Class & Multi-Section)
   const allExamsList = useMemo(() => StorageService.getExaminations(), [syncTick]);
@@ -1635,7 +1637,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
               ))}
             </div>
             <p className="text-[11px] text-emerald-800">
-              Excel rows stay at <strong>normal compact height</strong>: write a photo filename (or leave blank) in <strong>Student Photo</strong>, then click the <strong>Paperclip Pin (Attach Photo)</strong> on each row after upload—only the file name is shown so rows never stretch.
+              <strong>Multi-Class &amp; Multi-Section Support:</strong> Fill all classes and sections in one Excel sheet (or separate sheets per class/section)—every student automatically routes to the exact <strong>Class</strong> &amp; <strong>Section</strong> listed in Excel (the fallback dropdowns above are only used when a row leaves Class or Section blank). Rows stay at <strong>normal compact height</strong>.
             </p>
           </div>
 
@@ -1705,7 +1707,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div>
-                <span className="text-slate-400">Default Fallback:</span>{' '}
+                <span className="text-slate-400">Blank Row Fallback:</span>{' '}
                 <strong className="text-slate-900">
                   {selClass?.name} - Section {selectedSectionId} ({academicYear})
                 </strong>
@@ -1714,6 +1716,23 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                   <strong className="text-emerald-700">{validatedStudents.filter((s) => s.isValid).length}</strong> • Photos Attached:{' '}
                   <strong className="text-indigo-700">{validatedStudents.filter((s) => Boolean(s.data.photoUrl)).length}</strong>
                 </div>
+                {studentClassSectionBreakdown.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                    <span className="text-[11px] font-semibold text-slate-600">Detected Distribution:</span>
+                    {studentClassSectionBreakdown.map(([label, count]) => (
+                      <span
+                        key={label}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                          label.startsWith('Unrecognized')
+                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        }`}
+                      >
+                        {label}: {count}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {batchMatchNotice && (
                   <p className="text-[11px] font-semibold text-emerald-700 mt-1">{batchMatchNotice}</p>
                 )}
@@ -1869,8 +1888,15 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                           <select
                             value={item.data.classId}
                             onChange={(e) => updatePreviewRow(idx, { classId: e.target.value })}
-                            className="p-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-xs text-slate-800"
+                            className={`p-1.5 rounded-lg border font-semibold text-xs ${
+                              !item.data.classId
+                                ? 'border-rose-400 bg-rose-50 text-rose-800'
+                                : 'border-slate-300 bg-white text-slate-800'
+                            }`}
                           >
+                            {!item.data.classId && (
+                              <option value="">Select Class ({item.data.className || 'Required'})</option>
+                            )}
                             {classes.map((c) => (
                               <option key={c.id} value={c.id}>
                                 {c.name}
@@ -1884,7 +1910,12 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                             onChange={(e) => updatePreviewRow(idx, { sectionId: e.target.value })}
                             className="p-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-xs text-slate-800"
                           >
-                            {(rowClassObj?.sections || ['A', 'B', 'C', 'D']).map((sec) => (
+                            {Array.from(
+                              new Set([
+                                ...(rowClassObj?.sections || ['A', 'B', 'C', 'D']),
+                                ...(item.data.sectionId ? [item.data.sectionId] : []),
+                              ])
+                            ).map((sec) => (
                               <option key={sec} value={sec}>
                                 Sec {sec}
                               </option>

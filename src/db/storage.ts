@@ -439,6 +439,24 @@ export class StorageService {
     return newStudent;
   }
 
+  static addStudentsBatch(items: Omit<Student, 'id' | 'createdAt' | 'updatedAt'>[]): Student[] {
+    if (!items || items.length === 0) return [];
+    const students = this.getStudents();
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const added: Student[] = items.map((student, idx) => ({
+      ...student,
+      id: `std-${now + idx}-${Math.random().toString(36).substr(2, 4)}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }));
+    const updated = [...students, ...added];
+    saveItem(STORAGE_KEYS.STUDENTS, updated);
+    syncStudentsToSupabase(added).catch(() => {});
+    emitCloudSyncEvent([STORAGE_KEYS.STUDENTS]);
+    return added;
+  }
+
   static updateStudent(id: string, updates: Partial<Student>): Student | null {
     const students = this.getStudents();
     const idx = students.findIndex((s) => s.id === id);

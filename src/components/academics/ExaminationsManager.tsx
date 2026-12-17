@@ -710,12 +710,12 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const [examFormDate, setExamFormDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [examFormYear, setExamFormYear] = useState<string>(settings.academicYear || '2026-2027');
   const [examFormPassingPct, setExamFormPassingPct] = useState<number>(60);
-  const [examFormClassIds, setExamFormClassIds] = useState<string[]>(classes.map((c) => c.id));
-  const [examFormSectionScope, setExamFormSectionScope] = useState<string>('ALL');
+  const [examFormClassIds, setExamFormClassIds] = useState<string[]>([]);
+  const [examFormSectionScope, setExamFormSectionScope] = useState<string>('');
   const [examPapers, setExamPapers] = useState<PaperConfig[]>(() =>
     subjects.map((s) => ({
       subjectName: s.name,
-      enabled: true,
+      enabled: false,
       totalMarks: 25,
       passMarks: 15,
     }))
@@ -724,6 +724,14 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const [draftStudentSubjectMap, setDraftStudentSubjectMap] = useState<Record<string, string[]>>({});
   const [draftSubjectGroups, setDraftSubjectGroups] = useState<ExamSubjectGroup[]>([]);
   const [showCreateGroupsPanel, setShowCreateGroupsPanel] = useState<boolean>(false);
+  const [duplicateExamConflict, setDuplicateExamConflict] = useState<{
+    conflicts: { classId: string; className: string; existingExam: Examination }[];
+    cleanClassIds: string[];
+    examTitle: string;
+    category: ExaminationCategory;
+    sectionScope: string;
+    configuredSubjects: { subjectName: string; totalMarks: number; passMarks: number; teacherName: string }[];
+  } | null>(null);
 
   const hasElectiveClassSelected = useMemo(() => {
     return examFormClassIds.some((cid) => {
@@ -780,6 +788,25 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     );
   };
 
+  const findOverlappingExam = (
+    examList: Examination[],
+    clsId: string,
+    title: string,
+    category: ExaminationCategory,
+    sectionScope: string
+  ): Examination | undefined => {
+    const targetName = (title.trim() || category).toLowerCase();
+    const targetSec = sectionScope ? normalizeSectionCode(sectionScope) || 'ALL' : 'ALL';
+    return examList.find((ex) => {
+      if (ex.classId !== clsId) return false;
+      const nameMatches =
+        ex.category === category && ex.name.trim().toLowerCase() === targetName;
+      if (!nameMatches) return false;
+      const exSec = normalizeSectionCode(ex.sectionId || 'ALL') || 'ALL';
+      return exSec === 'ALL' || targetSec === 'ALL' || exSec === targetSec;
+    });
+  };
+
   const resetExamBuilder = () => {
     setEditingExamId(null);
     setExamFormCategory('1st Monthly Test');
@@ -787,12 +814,12 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     setExamFormDate(new Date().toISOString().split('T')[0]);
     setExamFormYear(settings.academicYear || '2026-2027');
     setExamFormPassingPct(60);
-    setExamFormClassIds(classes.map((c) => c.id));
-    setExamFormSectionScope('ALL');
+    setExamFormClassIds([]);
+    setExamFormSectionScope('');
     setExamPapers(
       subjects.map((s) => ({
         subjectName: s.name,
-        enabled: true,
+        enabled: false,
         totalMarks: 25,
         passMarks: 15,
       }))
@@ -800,6 +827,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     setDraftStudentSubjectMap({});
     setDraftSubjectGroups([]);
     setShowCreateGroupsPanel(false);
+    setDuplicateExamConflict(null);
   };
 
   const handleEditExistingExam = (ex: Examination) => {
@@ -879,6 +907,55 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     };
   };
 
+  const executeCreateExamsForClassIds = (
+    targetClassIds: string[],
+    configuredSubjects: { subjectName: string; totalMarks: number; passMarks: number; teacherName: string }[],
+    sectionScope: string,
+    skippedCount = 0
+  ) => {
+    const affectedExams: Examination[] = [];
+    const examTitle = examFormName.trim() || examFormCategory;
+
+    targetClassIds.forEach((clsId) => {
+      const clsSubjectIds = new Set(
+        subjects.filter((s) => s.classIds.length === 0 || s.classIds.includes(clsId)).map((s) => s.name)
+      );
+      const classSpecificPapers = configuredSubjects.filter(
+        (p) => clsSubjectIds.size === 0 || clsSubjectIds.has(p.subjectName)
+      );
+      const papersToUse = classSpecificPapers.length > 0 ? classSpecificPapers : configuredSubjects;
+      const clsTotalMarks = papersToUse.reduce((s, p) => s + p.totalMarks, 0);
+
+      const { classStudentSubjectMap, classSubjectGroups } = buildClassScopedMapping(clsId, papersToUse);
+
+      const createdEx = StorageService.addExamination({
+        academicYear: examFormYear,
+        classId: clsId,
+        sectionId: sectionScope || 'ALL',
+        name: examTitle,
+        category: examFormCategory,
+        date: examFormDate,
+        passingPercentage: examFormPassingPct,
+        totalExamMarks: clsTotalMarks,
+        createdBy: currentUser?.name || 'Admin / Principal',
+        subjects: papersToUse,
+        studentSubjectMap: classStudentSubjectMap,
+        subjectGroups: classSubjectGroups,
+      });
+      affectedExams.push(createdEx);
+    });
+
+    setJustCreatedExams(affectedExams);
+    setSaveSuccessMsg(
+      `✓ Examination "${examTitle}" created for ${affectedExams.length} class(es)${
+        skippedCount > 0 ? ` (${skippedCount} already-created class(es) safely skipped & untouched)` : ''
+      }! Class, Section & Group-Wise Excel Templates are ready below.`
+    );
+    setAllExams(StorageService.getExaminations());
+    resetExamBuilder();
+    setTimeout(() => setSaveSuccessMsg(''), 6000);
+  };
+
   const handleSaveExamConfiguration = (e: React.FormEvent) => {
     e.preventDefault();
     setActionErrorMsg('');
@@ -889,6 +966,10 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     }
     if (examFormClassIds.length === 0) {
       setActionErrorMsg('Please select at least one target Class.');
+      return;
+    }
+    if (!examFormSectionScope) {
+      setActionErrorMsg('Please select a Section Scope (All Sections or a specific Section).');
       return;
     }
 
@@ -908,7 +989,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
       const updatedExam = StorageService.updateExamination(editingExamId, {
         academicYear: examFormYear,
         classId: examFormClassIds[0],
-        sectionId: examFormSectionScope || 'ALL',
+        sectionId: examFormSectionScope,
         name: examFormName.trim() || examFormCategory,
         category: examFormCategory,
         date: examFormDate,
@@ -922,76 +1003,50 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         setJustCreatedExams([updatedExam]);
       }
       setSaveSuccessMsg(`✓ Examination "${examFormName}" updated successfully! Class & Group Excel templates are ready below.`);
-    } else {
-      let createdCount = 0;
-      let updatedCount = 0;
-      const currentList = StorageService.getExaminations();
-      const affectedExams: Examination[] = [];
-
-      examFormClassIds.forEach((clsId) => {
-        const clsObj = classes.find((c) => c.id === clsId);
-        // Include subjects relevant to that class (or all selected subjects if none match explicitly)
-        const clsSubjectIds = new Set(
-          subjects.filter((s) => s.classIds.length === 0 || s.classIds.includes(clsId)).map((s) => s.name)
-        );
-        const classSpecificPapers = configuredSubjects.filter(
-          (p) => clsSubjectIds.size === 0 || clsSubjectIds.has(p.subjectName)
-        );
-        const papersToUse = classSpecificPapers.length > 0 ? classSpecificPapers : configuredSubjects;
-        const clsTotalMarks = papersToUse.reduce((s, p) => s + p.totalMarks, 0);
-
-        const { classStudentSubjectMap, classSubjectGroups } = buildClassScopedMapping(clsId, papersToUse);
-
-        const existingSame = currentList.find(
-          (ex) =>
-            ex.classId === clsId &&
-            ex.sectionId === (examFormSectionScope || 'ALL') &&
-            ex.category === examFormCategory &&
-            ex.name.toLowerCase() === (examFormName.trim() || examFormCategory).toLowerCase()
-        );
-
-        if (existingSame) {
-          const updatedEx = StorageService.updateExamination(existingSame.id, {
-            academicYear: examFormYear,
-            date: examFormDate,
-            passingPercentage: examFormPassingPct,
-            totalExamMarks: clsTotalMarks,
-            subjects: papersToUse,
-            ...(classStudentSubjectMap ? { studentSubjectMap: classStudentSubjectMap } : {}),
-            ...(classSubjectGroups ? { subjectGroups: classSubjectGroups } : {}),
-          });
-          if (updatedEx) affectedExams.push(updatedEx);
-          updatedCount++;
-        } else {
-          const createdEx = StorageService.addExamination({
-            academicYear: examFormYear,
-            classId: clsId,
-            sectionId: examFormSectionScope || 'ALL',
-            name: examFormName.trim() || examFormCategory,
-            category: examFormCategory,
-            date: examFormDate,
-            passingPercentage: examFormPassingPct,
-            totalExamMarks: clsTotalMarks,
-            createdBy: currentUser?.name || 'Admin / Principal',
-            subjects: papersToUse,
-            studentSubjectMap: classStudentSubjectMap,
-            subjectGroups: classSubjectGroups,
-          });
-          affectedExams.push(createdEx);
-          createdCount++;
-        }
-        void clsObj;
-      });
-
-      setJustCreatedExams(affectedExams);
-      setSaveSuccessMsg(
-        `✓ Examination configured for ${examFormClassIds.length} class(es) (${createdCount} created, ${updatedCount} updated)! Class, Section & Group-Wise Excel Templates are ready below.`
-      );
+      setAllExams(StorageService.getExaminations());
+      resetExamBuilder();
+      setTimeout(() => setSaveSuccessMsg(''), 6000);
+      return;
     }
 
-    setAllExams(StorageService.getExaminations());
-    resetExamBuilder();
-    setTimeout(() => setSaveSuccessMsg(''), 6000);
+    const currentList = StorageService.getExaminations();
+    const examTitle = examFormName.trim() || examFormCategory;
+    const conflicts: { classId: string; className: string; existingExam: Examination }[] = [];
+    const cleanClassIds: string[] = [];
+
+    examFormClassIds.forEach((clsId) => {
+      const existingSame = findOverlappingExam(
+        currentList,
+        clsId,
+        examTitle,
+        examFormCategory,
+        examFormSectionScope
+      );
+      if (existingSame) {
+        const clsObj = classes.find((c) => c.id === clsId);
+        conflicts.push({
+          classId: clsId,
+          className: clsObj?.name || clsId,
+          existingExam: existingSame,
+        });
+      } else {
+        cleanClassIds.push(clsId);
+      }
+    });
+
+    if (conflicts.length > 0) {
+      setDuplicateExamConflict({
+        conflicts,
+        cleanClassIds,
+        examTitle,
+        category: examFormCategory,
+        sectionScope: examFormSectionScope,
+        configuredSubjects,
+      });
+      return;
+    }
+
+    executeCreateExamsForClassIds(cleanClassIds, configuredSubjects, examFormSectionScope);
   };
 
   const [pendingDeleteExam, setPendingDeleteExam] = useState<Examination | null>(null);
@@ -2667,11 +2722,25 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
               <div className="flex flex-wrap gap-2">
                 {classes.map((cls) => {
                   const selected = examFormClassIds.includes(cls.id);
+                  const alreadyCreated =
+                    !editingExamId &&
+                    findOverlappingExam(
+                      allExams,
+                      cls.id,
+                      examFormName,
+                      examFormCategory,
+                      examFormSectionScope || 'ALL'
+                    );
                   return (
                     <button
                       key={cls.id}
                       type="button"
                       disabled={Boolean(editingExamId)}
+                      title={
+                        alreadyCreated
+                          ? `Already created for ${cls.name} (${alreadyCreated.totalExamMarks} Marks). Delete existing exam first to recreate.`
+                          : undefined
+                      }
                       onClick={() =>
                         setExamFormClassIds((prev) =>
                           prev.includes(cls.id) ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
@@ -2679,24 +2748,42 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                       }
                       className={`px-3 py-1.5 rounded-lg border font-bold flex items-center gap-1.5 transition-all disabled:opacity-75 ${
                         selected
-                          ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                          ? alreadyCreated
+                            ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                            : 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                          : alreadyCreated
+                          ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                       }`}
                     >
                       {selected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5 text-slate-400" />}
                       <span>{cls.name}</span>
+                      {alreadyCreated && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                            selected ? 'bg-amber-800 text-amber-100' : 'bg-amber-200/80 text-amber-900'
+                          }`}
+                        >
+                          Created
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
 
-              <div className="flex items-center gap-3 pt-1">
-                <label className="font-semibold text-slate-600">Section Scope:</label>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <label className="font-semibold text-slate-600">Section Scope *:</label>
                 <select
                   value={examFormSectionScope}
                   onChange={(e) => setExamFormSectionScope(e.target.value)}
-                  className="p-1.5 px-3 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800"
+                  className={`p-1.5 px-3 rounded-lg border font-semibold ${
+                    !examFormSectionScope
+                      ? 'border-amber-400 bg-amber-50/70 text-amber-900'
+                      : 'border-slate-300 bg-white text-slate-800'
+                  }`}
                 >
+                  <option value="">-- Select Section Scope --</option>
                   <option value="ALL">All Sections (Recommended)</option>
                   <option value="A">Section A Only</option>
                   <option value="B">Section B Only</option>
@@ -2716,10 +2803,34 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
             {/* Step 3: Subject Papers & Marks Table */}
             <div className="space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="font-bold text-slate-700 uppercase tracking-wide text-[11px]">
-                  Configure Subject Papers, Max Marks & Passing Marks
-                </label>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
+                  <label className="font-bold text-slate-700 uppercase tracking-wide text-[11px]">
+                    Configure Subject Papers, Max Marks & Passing Marks
+                  </label>
+                  <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold text-[11px]">
+                    {examPapers.filter((p) => p.enabled).length} / {examPapers.length} Selected
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExamPapers((prev) => prev.map((p) => ({ ...p, enabled: true })))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 font-bold border border-emerald-300"
+                  >
+                    Select All Subjects
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExamPapers((prev) => prev.map((p) => ({ ...p, enabled: false })))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 font-bold border border-slate-300"
+                  >
+                    Select None
+                  </button>
+                  <span className="text-slate-400 mx-0.5">|</span>
                   <span className="text-slate-500 font-semibold">Quick Set All Papers:</span>
                   {[25, 50, 75, 100].map((m) => (
                     <button
@@ -2738,7 +2849,20 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-500 uppercase font-semibold text-[11px] border-b border-slate-200">
                     <tr>
-                      <th className="py-2.5 px-3 w-12 text-center">Include</th>
+                      <th className="py-2.5 px-3 w-20 text-center">
+                        <label className="inline-flex items-center gap-1 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={examPapers.length > 0 && examPapers.every((p) => p.enabled)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setExamPapers((prev) => prev.map((p) => ({ ...p, enabled: checked })));
+                            }}
+                            className="w-3.5 h-3.5 rounded text-emerald-700"
+                          />
+                          <span>Include</span>
+                        </label>
+                      </th>
                       <th className="py-2.5 px-3">Subject Name</th>
                       <th className="py-2.5 px-3 text-center w-36">Paper Max Marks</th>
                       <th className="py-2.5 px-3 text-center w-36">Pass Marks ({examFormPassingPct}%)</th>
@@ -3845,6 +3969,113 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Confirm Clean Marks ({cleanMarksCountPreview})</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate Exam Protection Modal (Prevents overwriting / re-adding marks to existing exams) */}
+      {duplicateExamConflict && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden border border-amber-300">
+            <div className="p-5 border-b border-amber-200 flex items-center justify-between bg-amber-50">
+              <div className="flex items-center gap-3">
+                <span className="p-2 bg-amber-100 text-amber-800 rounded-xl">
+                  <Lock className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Exam Already Created for Selected Class(es)
+                  </h3>
+                  <p className="text-xs text-amber-900">
+                    &ldquo;{duplicateExamConflict.examTitle}&rdquo; ({duplicateExamConflict.category}) already exists
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicateExamConflict(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-amber-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-950 leading-relaxed">
+                You have already created <strong>{duplicateExamConflict.examTitle}</strong> for the class(es) below.
+                To prevent accidental duplicate creation or altering existing total marks / uploaded student marks,
+                you cannot recreate the same exam for these classes until you delete the existing exam first.
+              </div>
+
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {duplicateExamConflict.conflicts.map(({ classId, className, existingExam }) => (
+                  <div
+                    key={classId}
+                    className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">{className}</div>
+                      <div className="text-[11px] text-slate-600">
+                        Existing: <strong>{existingExam.name}</strong> •{' '}
+                        {existingExam.sectionId === 'ALL' ? 'All Sections' : `Section ${existingExam.sectionId}`}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono font-bold text-emerald-800">
+                        {existingExam.totalExamMarks} Total Marks
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {existingExam.subjects.length} Subject(s)
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {duplicateExamConflict.cleanClassIds.length > 0 && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
+                  <strong>{duplicateExamConflict.cleanClassIds.length} other selected class(es)</strong> do not have this
+                  exam yet:{' '}
+                  <strong>
+                    {duplicateExamConflict.cleanClassIds
+                      .map((id) => classes.find((c) => c.id === id)?.name || id)
+                      .join(', ')}
+                  </strong>
+                  . You can skip the already-created class(es) and create only for those new class(es).
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDuplicateExamConflict(null)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-100"
+              >
+                {duplicateExamConflict.cleanClassIds.length > 0 ? 'Cancel & Review' : 'OK, Keep Existing Exam Safe'}
+              </button>
+              {duplicateExamConflict.cleanClassIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = duplicateExamConflict;
+                    setDuplicateExamConflict(null);
+                    executeCreateExamsForClassIds(
+                      pending.cleanClassIds,
+                      pending.configuredSubjects,
+                      pending.sectionScope,
+                      pending.conflicts.length
+                    );
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    Skip Already-Created &amp; Create for {duplicateExamConflict.cleanClassIds.length} New Class(es)
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>

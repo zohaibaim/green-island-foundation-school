@@ -457,7 +457,9 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
         rawClass,
         classes,
         selectedClassId,
-        row.__sheetClassHint
+        row.__sheetClassHint,
+        rawSection,
+        row.__sheetSectionHint
       );
       const finalCls = clsResolution.classObj;
 

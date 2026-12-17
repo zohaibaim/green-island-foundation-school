@@ -96,14 +96,18 @@ export function buildClassAliasKeys(raw: string): string[] {
 
   addRomanArabicVariants(tokens).forEach((v) => keys.add(v));
 
-  // If prefixless single number or Roman numeral (e.g. "7" or "vii"), also add "class 7" / "class vii"
-  if (tokens.length === 1 && (INT_TO_ROMAN[tokens[0]] || ROMAN_TO_INT[tokens[0]])) {
-    const numTok = ROMAN_TO_INT[tokens[0]] || tokens[0];
-    const romTok = INT_TO_ROMAN[tokens[0]] || tokens[0];
-    keys.add(`class ${numTok}`);
-    keys.add(`class ${romTok}`);
-    keys.add(numTok);
-    keys.add(romTok);
+  // If prefixless single number/Roman or "<num/roman> <sec>" (e.g. "7", "x a"), also add "class ..." variants
+  if (INT_TO_ROMAN[tokens[0]] || ROMAN_TO_INT[tokens[0]]) {
+    if (tokens.length === 1) {
+      const numTok = ROMAN_TO_INT[tokens[0]] || tokens[0];
+      const romTok = INT_TO_ROMAN[tokens[0]] || tokens[0];
+      keys.add(`class ${numTok}`);
+      keys.add(`class ${romTok}`);
+      keys.add(numTok);
+      keys.add(romTok);
+    } else {
+      addRomanArabicVariants(tokens).forEach((v) => keys.add(`class ${v}`));
+    }
   }
 
   // If starts with "class <num/roman> ...", also allow bare "<num/roman> ..."
@@ -215,17 +219,23 @@ export interface ResolvedStudentClassResult {
 
 /**
  * Resolves a student's Class & optional embedded Section from Excel row values + sheet/banner hints.
- * Never silently dumps an explicit unrecognized Class string into ECD I / fallback; instead
- * returns classObj=null so validation surfaces a clear error unless both row & sheet are blank.
+ * Also supports schools with section-split class definitions (e.g. Excel has Class="X" & Section="A"
+ * while system has "Class X A", "Class X B", etc.).
+ * Never silently dumps an explicit unrecognized Class string into ECD I / fallback.
  */
 export function resolveStudentClassAndSection(
   rawClassVal: any,
   classes: ClassGrade[],
   fallbackClassId: string,
-  sheetClassHint?: string
+  sheetClassHint?: string,
+  rawSectionVal?: any,
+  sheetSectionHint?: string
 ): ResolvedStudentClassResult {
   const rawText = String(rawClassVal ?? '').trim();
   const hintText = String(sheetClassHint ?? '').trim();
+  const knownSection =
+    normalizeSectionCode(String(rawSectionVal ?? '')) ||
+    normalizeSectionCode(String(sheetSectionHint ?? ''));
 
   const tryResolveText = (inputText: string): { classObj: ClassGrade; extractedSection: string } | null => {
     if (!inputText) return null;
@@ -233,7 +243,6 @@ export function resolveStudentClassAndSection(
     // Step 1: Match full string first (preserves distinct classes like "Class IX A", "Class X D", "ECD I", "Class V")
     const direct = findMatchingClass(inputText, classes);
     if (direct) {
-      // Check if class name itself ends with a section letter like "Class IX A"
       const clsSecSuffix = direct.name.match(/\s+([A-Da-d])$/);
       return {
         classObj: direct,
@@ -247,6 +256,18 @@ export function resolveStudentClassAndSection(
       const baseMatched = findMatchingClass(baseClassText, classes);
       if (baseMatched) {
         return { classObj: baseMatched, extractedSection };
+      }
+    }
+
+    // Step 3: If school defines section-split classes ("Class X A", "Class IX B") and Excel has Class="X" + Section="A"
+    const secToAppend = extractedSection || knownSection;
+    if (secToAppend) {
+      const cleanBase = (baseClassText || inputText).replace(/\s*\([^)]*\)/g, '').trim();
+      const combinedMatch =
+        findMatchingClass(`${cleanBase} ${secToAppend}`, classes) ||
+        findMatchingClass(`${inputText} ${secToAppend}`, classes);
+      if (combinedMatch) {
+        return { classObj: combinedMatch, extractedSection: secToAppend };
       }
     }
 

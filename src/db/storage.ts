@@ -268,6 +268,7 @@ export class StorageService {
 
   static saveUsers(users: User[]): void {
     saveItem(STORAGE_KEYS.USERS, users);
+    emitCloudSyncEvent([STORAGE_KEYS.USERS]);
   }
 
   static addUser(user: Omit<User, 'id'>): User {
@@ -285,7 +286,10 @@ export class StorageService {
     return newUser;
   }
 
-  static registerPendingUser(userData: Omit<User, 'id'>): { success: boolean; error?: string; user?: User } {
+  static registerPendingUser(
+    userData: Omit<User, 'id'>,
+    options?: { skipCloudSync?: boolean }
+  ): { success: boolean; error?: string; user?: User } {
     const users = this.getUsers();
     const cleanEmail = userData.email.trim().toLowerCase();
     const existingIndex = users.findIndex((u) => u.email.trim().toLowerCase() === cleanEmail);
@@ -307,7 +311,9 @@ export class StorageService {
       };
       users[existingIndex] = updatedUser;
       this.saveUsers(users);
-      syncProfileToSupabase(updatedUser).catch(() => {});
+      if (!options?.skipCloudSync) {
+        syncProfileToSupabase(updatedUser).catch(() => {});
+      }
       return { success: true, user: updatedUser };
     }
 
@@ -321,7 +327,9 @@ export class StorageService {
     };
     users.push(newUser);
     this.saveUsers(users);
-    syncProfileToSupabase(newUser).catch(() => {});
+    if (!options?.skipCloudSync) {
+      syncProfileToSupabase(newUser).catch(() => {});
+    }
     return { success: true, user: newUser };
   }
 

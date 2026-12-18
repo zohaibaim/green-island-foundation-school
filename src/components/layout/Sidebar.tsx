@@ -1,6 +1,5 @@
 import React from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { StorageService } from '../../db/storage';
 import {
   LayoutDashboard,
   AlertTriangle,
@@ -25,6 +24,7 @@ import {
 
 interface SidebarProps {
   activeTab: string;
+  activeSubTab?: string;
   onTabChange: (tabId: string) => void;
   activeAlertCount: number;
   isOpenMobile?: boolean;
@@ -33,13 +33,14 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
+  activeSubTab,
   onTabChange,
   activeAlertCount,
   isOpenMobile,
   onCloseMobile,
 }) => {
-  const { currentRole, isVisitor, openLoginModal } = useAuth();
-  const pendingStaffCount = currentRole === 'admin' ? StorageService.getPendingUsers().length : 0;
+  const { currentRole, isVisitor, openLoginModal, allUsers } = useAuth();
+  const pendingStaffCount = currentRole === 'admin' ? allUsers.filter((u) => u.isApproved === false).length : 0;
 
   const navItems = [
     {
@@ -133,7 +134,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'classes_teachers',
       label: 'Classes & Teachers',
       icon: Layers,
-      badge: currentRole === 'admin' && pendingStaffCount > 0 ? `${pendingStaffCount} Req` : null,
+      badge: null,
+      section: 'Administration',
+    },
+    {
+      id: 'pending_approvals',
+      label: 'Pending Approvals',
+      icon: UserPlus,
+      badge: currentRole === 'admin' && pendingStaffCount > 0 ? `${pendingStaffCount} New` : null,
       badgeColor: 'bg-amber-500 text-white animate-pulse',
       section: 'Administration',
     },
@@ -153,8 +161,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return true; // Admin has full access to all features
     }
     if (currentRole === 'principal') {
-      // Principal has authority across school operations, but strictly restricted from system_settings / SQL
-      return item.id !== 'system_settings';
+      // Principal has authority across school operations, but strictly restricted from system_settings / SQL & user approvals
+      return item.id !== 'system_settings' && item.id !== 'pending_approvals';
     }
     if (currentRole === 'class_teacher') {
       // Class Teacher: In charge of assigned class (Attendance, Hygiene, Exams, Books/Homework, Complaints, Observations, Parent meetings)
@@ -242,7 +250,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
                 {items.map((item) => {
                   const Icon = item.icon;
-                  const isActive = activeTab === item.id;
+                  const isActive =
+                    item.id === 'pending_approvals'
+                      ? activeTab === 'classes_teachers' && activeSubTab === 'pending_approvals'
+                      : item.id === 'classes_teachers'
+                      ? activeTab === 'classes_teachers' && activeSubTab !== 'pending_approvals'
+                      : activeTab === item.id;
                   const isLocked = isVisitor && item.id !== 'dashboard';
 
                   return (

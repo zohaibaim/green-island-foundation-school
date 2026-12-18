@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { StorageService } from '../../db/storage';
+import { pullAllFromSupabaseAndSyncUI } from '../../db/supabaseClient';
 import { useAuth } from '../../context/AuthContext';
 import { useCloudSync } from '../../hooks/useCloudSync';
 import { ClassGrade, Subject, User, UserRole } from '../../types';
@@ -29,12 +30,21 @@ import {
   UserX,
   Clock,
   Check,
+  RefreshCw,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { AdminPasswordConfirmModal } from '../common/AdminPasswordConfirmModal';
 import { getMarkExactPercentage } from '../../utils/examExcelUtils';
 
-export const ClassesAndTeachersManager: React.FC = () => {
+interface ClassesAndTeachersManagerProps {
+  requestedSubTab?: 'classes' | 'subjects' | 'teachers' | 'pending_approvals' | 'master_data';
+  focusRequestKey?: number;
+}
+
+export const ClassesAndTeachersManager: React.FC<ClassesAndTeachersManagerProps> = ({
+  requestedSubTab,
+  focusRequestKey,
+}) => {
   const { canAccessAdminSettings, currentRole, switchUser, refreshUsers, currentUser } = useAuth();
   const isAdmin = canAccessAdminSettings();
 
@@ -48,8 +58,30 @@ export const ClassesAndTeachersManager: React.FC = () => {
     setUsers(StorageService.getUsers());
   });
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'classes' | 'subjects' | 'teachers' | 'pending_approvals' | 'master_data'>('classes');
+  const [activeTab, setActiveTab] = useState<'classes' | 'subjects' | 'teachers' | 'pending_approvals' | 'master_data'>(() => {
+    if (requestedSubTab) return requestedSubTab;
+    return StorageService.getPendingUsers().length > 0 ? 'pending_approvals' : 'classes';
+  });
+
+  useEffect(() => {
+    if (requestedSubTab) {
+      setActiveTab(requestedSubTab);
+    }
+  }, [requestedSubTab, focusRequestKey]);
+
+  // Pull latest signup requests from Supabase whenever Admin opens this panel or Pending Approvals tab
+  useEffect(() => {
+    if (activeTab === 'pending_approvals') {
+      pullAllFromSupabaseAndSyncUI()
+        .then(() => {
+          setUsers(StorageService.getUsers());
+          refreshUsers();
+        })
+        .catch(() => {});
+    }
+  }, [activeTab]);
 
   // Password visibility & quick change
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
@@ -1218,9 +1250,36 @@ export const ClassesAndTeachersManager: React.FC = () => {
                 </p>
               </div>
             </div>
-            <span className="px-3 py-1 bg-amber-200 text-amber-900 font-bold text-xs rounded-full self-start sm:self-auto">
-              {users.filter((u) => u.isApproved === false).length} Pending Requests
-            </span>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <button
+                type="button"
+                disabled={isRefreshingCloud}
+                onClick={async () => {
+                  setIsRefreshingCloud(true);
+                  try {
+                    await pullAllFromSupabaseAndSyncUI();
+                    const updatedUsers = StorageService.getUsers();
+                    setUsers(updatedUsers);
+                    refreshUsers();
+                    const pendingCnt = updatedUsers.filter((u) => u.isApproved === false).length;
+                    showNotification(
+                      pendingCnt > 0
+                        ? `Synced with cloud server: ${pendingCnt} pending approval request${pendingCnt === 1 ? '' : 's'} found.`
+                        : 'Synced with cloud server: No pending registration requests right now.'
+                    );
+                  } finally {
+                    setIsRefreshingCloud(false);
+                  }
+                }}
+                className="px-3 py-1.5 bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-xs rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingCloud ? 'Checking...' : 'Check New Requests'}</span>
+              </button>
+              <span className="px-3 py-1.5 bg-amber-200 text-amber-900 font-bold text-xs rounded-full">
+                {users.filter((u) => u.isApproved === false).length} Pending Requests
+              </span>
+            </div>
           </div>
 
           {users.filter((u) => u.isApproved === false).length === 0 ? (
@@ -1269,8 +1328,21 @@ export const ClassesAndTeachersManager: React.FC = () => {
                         <div>
                           <span className="text-slate-400">Phone:</span> <strong className="font-mono">{applicant.phone || 'N/A'}</strong>
                         </div>
-                        <div>
-                          <span className="text-slate-400">Password Chosen:</span> <strong className="font-mono text-slate-800">{applicant.password || '••••••'}</strong>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-slate-400">Password Chosen:</span>
+                          <strong className="font-mono text-slate-800">
+                            {revealedPasswords[applicant.id] ? (applicant.password || 'N/A') : '••••••••'}
+                          </strong>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedPasswords((prev) => ({ ...prev, [applicant.id]: !prev[applicant.id] }))
+                            }
+                            className="text-slate-400 hover:text-slate-700 p-0.5"
+                            title={revealedPasswords[applicant.id] ? 'Hide password' : 'Show password'}
+                          >
+                            {revealedPasswords[applicant.id] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
                         </div>
 
                         {applicant.assignedClasses && applicant.assignedClasses.length > 0 && (

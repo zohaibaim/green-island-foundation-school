@@ -205,6 +205,23 @@ export async function testSupabaseConnection(url?: string, key?: string): Promis
 function toUuid(id?: string): string {
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (id && uuidRegex.test(id)) return id;
+  if (id && id.trim()) {
+    // Deterministic UUIDv4-shaped identifier so repeated syncs for the same user ID never churn PKs
+    const seed = id.trim();
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    let h3 = 0x85ebca6b;
+    let h4 = 0xc2b2ae35;
+    for (let i = 0; i < seed.length; i++) {
+      const ch = seed.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+      h3 = Math.imul(h3 ^ (ch * 31), 0xc2b2ae35) >>> 0;
+      h4 = Math.imul(h4 ^ (ch + 17), 0x27d4eb2f) >>> 0;
+    }
+    const hex = [h1, h2, h3, h4].map((n) => n.toString(16).padStart(8, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  }
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
     try {
       return crypto.randomUUID();
@@ -231,34 +248,116 @@ function readLocalArray<T>(key: string): T[] {
 // ==========================================
 // 1. PROFILES / USERS SYNC
 // ==========================================
-export async function syncProfileToSupabase(user: User): Promise<void> {
+const ROLE_META_CLASS_ID = '__meta__';
+const ROLE_META_SECTION_ID = '__role__';
+
+export function mapSupabaseProfileRowToUser(p: any): User {
+  const assignedClasses: string[] = Array.isArray(p.assigned_classes) ? p.assigned_classes : [];
+  const rawAssignedSubjects: any[] = Array.isArray(p.assigned_subjects) ? p.assigned_subjects : [];
+  const roleMeta = rawAssignedSubjects.find(
+    (item) => item && item.classId === ROLE_META_CLASS_ID && item.sectionId === ROLE_META_SECTION_ID && item.subjectName
+  );
+  const assignedSubjects = rawAssignedSubjects.filter(
+    (item) => !(item && item.classId === ROLE_META_CLASS_ID && item.sectionId === ROLE_META_SECTION_ID)
+  );
+  const selectedSubjectNames: string[] = Array.isArray(p.selected_subject_names) ? p.selected_subject_names : [];
+  const resolvedRole = (roleMeta?.subjectName || p.role || 'general_user') as User['role'];
+  const hasSubjects = selectedSubjectNames.length > 0 || assignedSubjects.length > 0;
+
+  return {
+    id: p.id,
+    name: p.name,
+    email: p.email,
+    role: resolvedRole,
+    password: p.password,
+    designation: p.designation || 'Staff',
+    phone: p.phone,
+    isApproved: p.is_approved !== false,
+    isActive: p.is_active !== false,
+    assignedClasses,
+    inChargeClass: resolvedRole === 'class_teacher' ? assignedClasses[0] : undefined,
+    isDualTeacher: resolvedRole === 'class_teacher' && hasSubjects,
+    assignedSubjects,
+    selectedSubjectNames,
+    registrationDate: p.created_at,
+  };
+}
+
+function isEnumRoleError(error: any): boolean {
+  if (!error) return false;
+  const msg = String(error.message || '').toLowerCase();
+  return error.code === '22P02' || msg.includes('invalid input value for enum app_role') || msg.includes('app_role');
+}
+
+export async function syncProfileToSupabase(user: User): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
-  if (!client) return;
+  if (!client) return { success: false, error: 'Supabase cloud database is not configured.' };
   markPushStart(PORTAL_STORAGE_KEYS.USERS);
   try {
-    const isTargetAdmin = user.email?.toLowerCase().trim() === 'zohaib.aim@gmail.com';
+    const cleanEmail = (user.email || '').toLowerCase().trim();
+    if (!cleanEmail) {
+      return { success: false, error: 'Valid email address is required.' };
+    }
+    const isTargetAdmin = cleanEmail === 'zohaib.aim@gmail.com';
     const pwd = user.password || (isTargetAdmin || user.role === 'admin' ? 'Malik@456' : 'teacher123');
-    const { error } = await client.from('profiles').upsert(
-      {
-        id: toUuid(user.id),
-        name: user.name,
-        email: user.email.toLowerCase().trim(),
-        role: user.role,
-        password: pwd,
-        designation: user.designation || 'Staff Member',
-        phone: user.phone || null,
-        is_approved: user.isApproved !== false,
-        is_active: user.isActive !== false,
-        assigned_classes: user.assignedClasses || [],
-        assigned_subjects: user.assignedSubjects || [],
-        selected_subject_names: user.selectedSubjectNames || [],
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'email' }
+    const cleanAssignedSubjects = (user.assignedSubjects || []).filter(
+      (item) => !(item && item.classId === ROLE_META_CLASS_ID && item.sectionId === ROLE_META_SECTION_ID)
     );
-    if (error) console.warn('Supabase profile upsert error:', error.message);
-  } catch (e) {
+
+    const buildWriteFields = (useRoleFallback: boolean) => ({
+      name: user.name,
+      email: cleanEmail,
+      role: useRoleFallback ? 'general_user' : user.role,
+      password: pwd,
+      designation: user.designation || 'Staff Member',
+      phone: user.phone || null,
+      is_approved: user.isApproved !== false,
+      is_active: user.isActive !== false,
+      assigned_classes: user.assignedClasses || [],
+      assigned_subjects: useRoleFallback
+        ? [
+            ...cleanAssignedSubjects,
+            { classId: ROLE_META_CLASS_ID, sectionId: ROLE_META_SECTION_ID, subjectName: user.role },
+          ]
+        : cleanAssignedSubjects,
+      selected_subject_names: user.selectedSubjectNames || [],
+      updated_at: new Date().toISOString(),
+    });
+
+    const writeToCloud = async (useRoleFallback: boolean) => {
+      const fields = buildWriteFields(useRoleFallback);
+      const { data: existingRow } = await client
+        .from('profiles')
+        .select('id')
+        .eq('email', cleanEmail)
+        .maybeSingle();
+
+      if (existingRow?.id) {
+        return client.from('profiles').update(fields).eq('id', existingRow.id).select('id').maybeSingle();
+      }
+      return client
+        .from('profiles')
+        .upsert({ id: toUuid(user.id || cleanEmail), ...fields }, { onConflict: 'email' })
+        .select('id')
+        .maybeSingle();
+    };
+
+    let { error } = await writeToCloud(false);
+
+    if (error && isEnumRoleError(error)) {
+      const retry = await writeToCloud(true);
+      error = retry.error;
+    }
+
+    if (error) {
+      console.warn('Supabase profile upsert error:', error.message);
+      return { success: false, error: error.message };
+    }
+
+    return { success: true };
+  } catch (e: any) {
     console.warn('Failed syncing profile to Supabase:', e);
+    return { success: false, error: e?.message || 'Failed syncing profile to cloud server.' };
   } finally {
     markPushEnd(PORTAL_STORAGE_KEYS.USERS);
   }
@@ -272,11 +371,11 @@ export async function deleteProfileFromSupabase(emailOrId: string): Promise<void
     const clean = emailOrId.trim().toLowerCase();
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (clean.includes('@')) {
-      await client.from('profiles').delete().ilike('email', clean);
+      await client.from('profiles').delete().eq('email', clean);
     } else if (uuidRegex.test(clean)) {
       await client.from('profiles').delete().eq('id', clean);
     } else {
-      await client.from('profiles').delete().ilike('email', clean);
+      await client.from('profiles').delete().eq('email', clean);
     }
   } catch (e) {
     console.warn('Failed deleting profile from Supabase:', e);
@@ -291,29 +390,7 @@ export async function fetchAllProfilesFromSupabase(): Promise<User[]> {
   try {
     const { data, error } = await client.from('profiles').select('*');
     if (error || !data) return [];
-    return data.map((p: any) => {
-      const assignedClasses: string[] = p.assigned_classes || [];
-      const assignedSubjects = p.assigned_subjects || [];
-      const selectedSubjectNames: string[] = p.selected_subject_names || [];
-      const hasSubjects = selectedSubjectNames.length > 0 || assignedSubjects.length > 0;
-      return {
-        id: p.id,
-        name: p.name,
-        email: p.email,
-        role: p.role,
-        password: p.password,
-        designation: p.designation || 'Staff',
-        phone: p.phone,
-        isApproved: p.is_approved !== false,
-        isActive: p.is_active !== false,
-        assignedClasses,
-        inChargeClass: p.role === 'class_teacher' ? assignedClasses[0] : undefined,
-        isDualTeacher: p.role === 'class_teacher' && hasSubjects,
-        assignedSubjects,
-        selectedSubjectNames,
-        registrationDate: p.created_at,
-      };
-    });
+    return data.map((p: any) => mapSupabaseProfileRowToUser(p));
   } catch (e) {
     console.warn('Error fetching profiles from Supabase:', e);
     return [];
@@ -1345,37 +1422,20 @@ export async function pullAllFromSupabaseAndSyncUI(): Promise<string[]> {
 
     // 1. Profiles
     if (!profilesRes.error && profilesRes.data && profilesRes.data.length > 0) {
-      const cloudProfiles: User[] = profilesRes.data.map((p: any) => {
-        const assignedClasses: string[] = p.assigned_classes || [];
-        const assignedSubjects = p.assigned_subjects || [];
-        const selectedSubjectNames: string[] = p.selected_subject_names || [];
-        const hasSubjects = selectedSubjectNames.length > 0 || assignedSubjects.length > 0;
-        return {
-          id: p.id,
-          name: p.name,
-          email: p.email,
-          role: p.role,
-          password: p.password,
-          designation: p.designation || 'Staff',
-          phone: p.phone,
-          isApproved: p.is_approved !== false,
-          isActive: p.is_active !== false,
-          assignedClasses,
-          inChargeClass: p.role === 'class_teacher' ? assignedClasses[0] : undefined,
-          isDualTeacher: p.role === 'class_teacher' && hasSubjects,
-          assignedSubjects,
-          selectedSubjectNames,
-          registrationDate: p.created_at,
-        };
-      });
+      const cloudProfiles: User[] = profilesRes.data.map((p: any) => mapSupabaseProfileRowToUser(p));
 
       const cloudEmails = new Set(cloudProfiles.map((u) => u.email.toLowerCase().trim()));
       const localUsers = readLocalArray<User>(PORTAL_STORAGE_KEYS.USERS);
       const mergedUsers = [...cloudProfiles];
       localUsers.forEach((lu) => {
         const clean = lu.email?.toLowerCase().trim();
-        if (clean === 'zohaib.aim@gmail.com' && !cloudEmails.has(clean)) {
+        if (!clean || cloudEmails.has(clean)) return;
+        // Preserve primary admin or any local pending registration not yet in cloud
+        if (clean === 'zohaib.aim@gmail.com' || lu.isApproved === false) {
           mergedUsers.push(lu);
+          if (lu.isApproved === false) {
+            syncProfileToSupabase(lu).catch(() => {});
+          }
         }
       });
       writeIfChanged(PORTAL_STORAGE_KEYS.USERS, mergedUsers, changedKeys);

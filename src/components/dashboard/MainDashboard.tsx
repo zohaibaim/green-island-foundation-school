@@ -244,8 +244,49 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
     selectedDashboardClass ? selectedDashboardClass.name : 'All Classes'
   } • ${dashboardSectionId === 'ALL' ? 'All Sections' : `Section ${dashboardSectionId}`}`;
 
+  const pendingApprovalUsers = useMemo(
+    () => users.filter((u) => u.isApproved === false),
+    [users]
+  );
+
   return (
     <div className="space-y-6">
+      {/* Pending Staff Approval Alert Banner (Admin Only) */}
+      {currentRole === 'admin' && pendingApprovalUsers.length > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-amber-950 shadow-sm">
+          <div className="flex items-start sm:items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-bold text-sm sm:text-base text-amber-950">
+                  Staff Registration Requests Waiting for Approval
+                </h3>
+                <span className="text-[10px] uppercase font-extrabold bg-rose-600 text-white px-2 py-0.5 rounded-full animate-pulse">
+                  {pendingApprovalUsers.length} Pending
+                </span>
+              </div>
+              <p className="text-xs text-amber-900 mt-0.5">
+                {pendingApprovalUsers
+                  .slice(0, 3)
+                  .map((u) => `${u.name} (${u.role.replace('_', ' ')})`)
+                  .join(' • ')}
+                {pendingApprovalUsers.length > 3 ? ` +${pendingApprovalUsers.length - 3} more` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateToTab('pending_approvals')}
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-xs shrink-0 flex items-center space-x-1.5 transition-colors cursor-pointer"
+          >
+            <span>Review &amp; Approve Now</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Public Visitor Mode Notification */}
       {isVisitor && (
         <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-amber-950 shadow-xs">

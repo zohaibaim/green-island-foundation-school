@@ -4,6 +4,7 @@ import { StorageService } from '../db/storage';
 import {
   getSupabaseClient,
   startCloudRealtimeSync,
+  mapSupabaseProfileRowToUser,
   CLOUD_SYNC_EVENT,
   PORTAL_STORAGE_KEYS,
 } from '../db/supabaseClient';
@@ -112,14 +113,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const { data, error } = await supabase
           .from('profiles')
           .select('*')
-          .ilike('email', cleanEmail)
+          .eq('email', cleanEmail)
           .maybeSingle();
 
         if (data && !error) {
+          const mappedUser = mapSupabaseProfileRowToUser(data);
           const isTargetAdmin = cleanEmail === 'zohaib.aim@gmail.com';
           const expectedPassword =
-            data.password ||
-            (isTargetAdmin || data.role === 'admin' ? 'Malik@456' : data.role === 'principal' ? 'principal123' : 'teacher123');
+            mappedUser.password ||
+            (isTargetAdmin || mappedUser.role === 'admin'
+              ? 'Malik@456'
+              : mappedUser.role === 'principal'
+              ? 'principal123'
+              : 'teacher123');
 
           if (data.is_approved === false) {
             return {
@@ -139,27 +145,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return { success: false, error: 'Incorrect password. Please verify your credentials.' };
           }
 
-          // Verified from cloud Supabase
-          const assignedCls: string[] = data.assigned_classes || [];
-          const assignedSubjs = data.assigned_subjects || [];
-          const selectedSubjNames: string[] = data.selected_subject_names || [];
           const cloudUser: User = {
-            id: data.id || `u-${Date.now()}`,
-            name: data.name,
-            email: data.email,
-            role: data.role,
-            designation: data.designation || 'Staff Member',
-            password: data.password || expectedPassword,
-            phone: data.phone,
-            isActive: data.is_active !== false,
-            isApproved: data.is_approved !== false,
-            assignedClasses: assignedCls,
-            inChargeClass: data.role === 'class_teacher' ? assignedCls[0] : undefined,
-            isDualTeacher:
-              data.role === 'class_teacher' && (assignedSubjs.length > 0 || selectedSubjNames.length > 0),
-            assignedSubjects: assignedSubjs,
-            selectedSubjectNames: selectedSubjNames,
-            registrationDate: data.created_at,
+            ...mappedUser,
+            password: mappedUser.password || expectedPassword,
           };
 
           const currentUsers = StorageService.getUsers();

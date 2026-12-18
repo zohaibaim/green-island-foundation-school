@@ -25,7 +25,7 @@ interface LoginModalProps {
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({ isStandalone = false }) => {
-  const { isLoginModalOpen, closeLoginModal, login, targetTabAfterLogin } = useAuth();
+  const { isLoginModalOpen, closeLoginModal, login, targetTabAfterLogin, refreshUsers } = useAuth();
 
   // Mode: 'login' | 'signup' | 'success_pending'
   const [modalMode, setModalMode] = useState<'login' | 'signup' | 'success_pending'>('login');
@@ -175,7 +175,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isStandalone = false }) 
         const { data: cloudExisting, error: cloudCheckErr } = await supabase
           .from('profiles')
           .select('id, email, is_approved')
-          .ilike('email', cleanEmail)
+          .eq('email', cleanEmail)
           .maybeSingle();
 
         if (cloudExisting && !cloudCheckErr) {
@@ -248,20 +248,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isStandalone = false }) 
         general_user: 'General Staff',
       };
 
-      const res = StorageService.registerPendingUser({
-        name: cleanName,
-        email: cleanEmail,
-        phone: cleanPhone,
-        designation: cleanDesignation || defaultDesignationMap[signupRole] || 'Staff Member',
-        role: signupRole,
-        password: signupPassword,
-        isActive: true,
-        assignedClasses,
-        inChargeClass: signupRole === 'class_teacher' ? signupClass : undefined,
-        isDualTeacher: signupRole === 'class_teacher' && isAlsoSubjectTeacher && signupSubjects.length > 0,
-        assignedSubjects,
-        selectedSubjectNames,
-      });
+      const res = StorageService.registerPendingUser(
+        {
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          designation: cleanDesignation || defaultDesignationMap[signupRole] || 'Staff Member',
+          role: signupRole,
+          password: signupPassword,
+          isActive: true,
+          assignedClasses,
+          inChargeClass: signupRole === 'class_teacher' ? signupClass : undefined,
+          isDualTeacher: signupRole === 'class_teacher' && isAlsoSubjectTeacher && signupSubjects.length > 0,
+          assignedSubjects,
+          selectedSubjectNames,
+        },
+        { skipCloudSync: true }
+      );
 
       if (!res.success) {
         setIsSubmitting(false);
@@ -270,10 +273,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isStandalone = false }) 
         return;
       }
 
-      if (res.user) {
-        await syncProfileToSupabase(res.user);
+      if (res.user && supabase) {
+        const cloudSyncRes = await syncProfileToSupabase(res.user);
+        if (!cloudSyncRes.success) {
+          // Roll back local-only pending record so user knows the request did NOT reach Admin cloud
+          StorageService.deleteUser(res.user.id);
+          refreshUsers();
+          setIsSubmitting(false);
+          setErrorMsg(
+            `Could not send registration request to the Administrator server (${cloudSyncRes.error || 'Network/Database Error'}). Please try again or contact the School Administrator.`
+          );
+          scrollToTop();
+          return;
+        }
       }
 
+      refreshUsers();
       setIsSubmitting(false);
       setRegisteredEmailNotice(cleanEmail);
       setModalMode('success_pending');

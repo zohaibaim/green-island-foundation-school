@@ -30,6 +30,8 @@ function AppContent() {
   const [selectedStudentId, setSelectedStudentId] = useState<string>('std-1');
   const [dataVersion, setDataVersion] = useState<number>(1);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
+  const [classesTeachersSubTab, setClassesTeachersSubTab] = useState<'classes' | 'pending_approvals' | undefined>(undefined);
+  const [classesTeachersFocusKey, setClassesTeachersFocusKey] = useState<number>(0);
 
   // When user successfully logs in and there was a pending target tab, switch to it
   useEffect(() => {
@@ -101,7 +103,18 @@ function AppContent() {
   };
 
   const handleTabChange = (tab: string) => {
+    if (tab === 'pending_approvals') {
+      if (currentRole !== 'admin') return;
+      setClassesTeachersSubTab('pending_approvals');
+      setClassesTeachersFocusKey((k) => k + 1);
+      setActiveTab('classes_teachers');
+      setIsMobileMenuOpen(false);
+      return;
+    }
     if (!isTabAllowedForRole(tab)) return;
+    if (tab === 'classes_teachers') {
+      setClassesTeachersSubTab(undefined);
+    }
     setActiveTab(tab);
     setIsMobileMenuOpen(false);
   };
@@ -123,6 +136,7 @@ function AppContent() {
         {/* Navigation Sidebar (Desktop persistent, Mobile off-canvas drawer) */}
         <Sidebar
           activeTab={activeTab}
+          activeSubTab={classesTeachersSubTab}
           onTabChange={handleTabChange}
           activeAlertCount={activeAlertsCount}
           isOpenMobile={isMobileMenuOpen}
@@ -135,7 +149,7 @@ function AppContent() {
             {activeTab === 'dashboard' && (
               <MainDashboard
                 onSelectStudent={handleSelectStudent}
-                onNavigateToTab={setActiveTab}
+                onNavigateToTab={handleTabChange}
               />
             )}
 
@@ -199,7 +213,10 @@ function AppContent() {
 
             {activeTab === 'classes_teachers' && (
               currentRole === 'admin' || currentRole === 'principal' ? (
-                <ClassesAndTeachersManager />
+                <ClassesAndTeachersManager
+                  requestedSubTab={classesTeachersSubTab}
+                  focusRequestKey={classesTeachersFocusKey}
+                />
               ) : (
                 <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center shadow-xs">
                   <div className="w-12 h-12 bg-amber-100 text-amber-800 rounded-full flex items-center justify-center mx-auto mb-3">

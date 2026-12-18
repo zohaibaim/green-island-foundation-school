@@ -217,6 +217,27 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Search className="w-4 h-4" />
             </button>
           )}
+          {/* Pending Staff Approvals Alert (Admin Only) */}
+          {currentUser?.role === 'admin' &&
+            (() => {
+              const pendingCount = allUsers.filter((u) => u.isApproved === false).length;
+              if (pendingCount === 0) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onNavigateToTab('pending_approvals')}
+                  title="Review Pending Staff Registration Requests"
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[11px] shadow-xs transition-colors cursor-pointer animate-pulse"
+                >
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Pending Approvals</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-white text-amber-700 text-[10px] font-extrabold">
+                    {pendingCount}
+                  </span>
+                </button>
+              );
+            })()}
+
           {/* Active Alerts Bell */}
           {canOpenAlerts && (
             <button
@@ -298,7 +319,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         Admin Switch Preview:
                       </div>
                       <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
-                        {allUsers.map((user) => (
+                        {allUsers
+                          .filter((u) => u.isApproved !== false && u.isActive !== false)
+                          .map((user) => (
                           <button
                             key={user.id}
                             onClick={() => {

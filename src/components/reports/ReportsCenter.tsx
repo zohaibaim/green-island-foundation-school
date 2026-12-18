@@ -21,7 +21,10 @@ import {
   computeSubjectWiseResult,
   generateClassOrSectionResultPDF,
   generateSubjectWiseResultPDF,
+  generateStudentResultCardPDF,
+  generateBatchStudentResultCardsPDF,
 } from '../../utils/examResultReportUtils';
+import { getStudentEnrolledPapers } from '../../utils/examExcelUtils';
 import { buildNonExamReportData } from '../../utils/schoolReportsBuilder';
 
 const REPORT_TYPES = [
@@ -36,6 +39,7 @@ const REPORT_TYPES = [
   { id: 8, name: 'Subject-Wise Result Report', category: 'Academic & Exam Results' },
   { id: 18, name: 'Class-Wise Student Performance Report', category: 'Academic & Exam Results' },
   { id: 19, name: 'Subject-Wise Performance Report', category: 'Academic & Exam Results' },
+  { id: 24, name: 'Individual Student Report Cards / Marksheets (A4 Batch & Single PDF)', category: 'Academic & Exam Results' },
   { id: 9, name: 'Students Below 60% Low Marks Report', category: 'Academic & Exam Results' },
   { id: 10, name: 'Daily Attendance Report', category: 'Attendance Reports' },
   { id: 11, name: 'Monthly Attendance Report', category: 'Attendance Reports' },
@@ -58,7 +62,7 @@ const REPORT_CATEGORIES = [
   'Daily Monitoring',
 ];
 
-const COORDINATOR_ALLOWED_REPORT_IDS = [2, 3, 4, 5, 6, 7, 8, 9, 18, 19];
+const COORDINATOR_ALLOWED_REPORT_IDS = [2, 3, 4, 5, 6, 7, 8, 9, 18, 19, 24];
 
 export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> = ({
   onSelectStudent,
@@ -112,10 +116,11 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     : visibleReports[0]?.id ?? 2;
 
   const selectedReport = visibleReports.find((r) => r.id === effectiveReportId) || visibleReports[0];
-  const isExamResultReport = [2, 3, 4, 5, 6, 7, 8, 18, 19].includes(effectiveReportId);
+  const isBatchMarksheetMode = effectiveReportId === 24;
+  const isExamResultReport = [2, 3, 4, 5, 6, 7, 8, 18, 19, 24].includes(effectiveReportId);
   const needsDateFilter = [10, 21, 22, 23].includes(effectiveReportId);
   const needsMonthFilter = effectiveReportId === 11;
-  const supportsSubjectFilter = isExamResultReport || [9, 16, 23].includes(effectiveReportId);
+  const supportsSubjectFilter = (isExamResultReport && !isBatchMarksheetMode) || [9, 16, 23].includes(effectiveReportId);
 
   const directLookupStudent = useMemo(() => {
     if (selectedStudentId) return students.find((s) => s.id === selectedStudentId) || null;
@@ -221,7 +226,9 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
   }));
 
   const effectiveSubject =
-    effectiveReportId === 8 || effectiveReportId === 19
+    isBatchMarksheetMode
+      ? 'ALL'
+      : effectiveReportId === 8 || effectiveReportId === 19
       ? selectedSubjectFilter !== 'ALL' && examPapers.some((p) => p.subjectName === selectedSubjectFilter)
         ? selectedSubjectFilter
         : examPapers[0]?.subjectName || 'ALL'
@@ -308,8 +315,36 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
     setTimeout(() => setGeneratedNotice(''), 5000);
   };
 
+  const handleExportBatchMarksheetsPDF = () => {
+    if (!activeExam || !selClass || !consolidatedPreview || consolidatedPreview.rows.length === 0) return;
+    if (matchedStudent && consolidatedPreview.rows.length === 1) {
+      generateStudentResultCardPDF(
+        activeExam,
+        consolidatedPreview.rows[0],
+        consolidatedPreview.stats.appearedCount || consolidatedPreview.rows.length,
+        settings
+      );
+      return;
+    }
+    const secLabel =
+      selectedSectionId === 'ALL' ? 'All Sections' : `Section ${selectedSectionId}`;
+    generateBatchStudentResultCardsPDF(
+      activeExam,
+      selClass.name,
+      secLabel,
+      consolidatedPreview.rows,
+      consolidatedPreview.stats.appearedCount || consolidatedPreview.rows.length,
+      settings
+    );
+  };
+
   // PDF Generator using jsPDF and autoTable
   const handleGeneratePDF = () => {
+    if (isBatchMarksheetMode) {
+      handleExportBatchMarksheetsPDF();
+      return;
+    }
+
     if (isExamResultReport && activeExam && selClass) {
       const secLabel = matchedStudent
         ? `${matchedStudent.name} (Adm: ${matchedStudent.admissionNo})`
@@ -639,8 +674,27 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
               className="flex-1 sm:flex-none px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
             >
               <Download className="w-4 h-4" />
-              <span>Download PDF</span>
+              <span>
+                {isBatchMarksheetMode
+                  ? `Download A4 Cards PDF (${consolidatedPreview?.rows.length || 0})`
+                  : 'Download PDF'}
+              </span>
             </button>
+            {isExamResultReport &&
+              !isBatchMarksheetMode &&
+              activeExam &&
+              consolidatedPreview &&
+              consolidatedPreview.rows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportBatchMarksheetsPDF}
+                  className="flex-1 sm:flex-none px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+                  title="Export separate A4 Report Card / Marksheet for each student in one combined PDF"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Individual A4 Cards ({consolidatedPreview.rows.length})</span>
+                </button>
+              )}
           </div>
         </div>
 
@@ -916,85 +970,93 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
       {/* Report Preview Document */}
       <div
         ref={reportSheetRef}
-        className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 sm:p-8 max-w-6xl mx-auto space-y-6"
+        className={
+          isBatchMarksheetMode
+            ? 'max-w-5xl mx-auto space-y-6'
+            : 'bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 sm:p-8 max-w-6xl mx-auto space-y-6'
+        }
       >
-        {/* Printable Official Header */}
-        <div className="border-b-2 border-emerald-900 pb-4 text-center space-y-1">
-          <div className="flex justify-center mb-2">
-            <img
-              src="/gifs_logo.png"
-              alt="Green Island Foundation School"
-              className="h-16 w-auto object-contain mx-auto"
-            />
-          </div>
-          <h1 className="text-xl font-extrabold tracking-wide text-slate-900">
-            {settings.schoolName || 'Green Island Foundation School'}
-          </h1>
-          <p className="text-xs text-emerald-800 font-bold">
-            {settings.schoolSubtitle || '(A Project of GIT)'}
-          </p>
-          <p className="text-[11px] text-slate-500 font-medium">
-            {settings.schoolAddress} • Phone: {settings.schoolPhone} • {settings.schoolEmail}
-          </p>
-        </div>
-
-        {/* Report Title */}
-        <div className="flex flex-wrap items-center justify-between text-xs gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 uppercase">
-              {selectedReport.name}
-              {isExamResultReport && activeExam ? ` — ${activeExam.name}` : ''}
-              {isExamResultReport && effectiveSubject !== 'ALL' ? ` (${effectiveSubject})` : ''}
-            </h3>
-            <p className="text-slate-500">
-              Scope: <strong>{scopeLabel}</strong> • Academic Year: <strong>{settings.academicYear}</strong>
-            </p>
-          </div>
-          <div className="text-right text-slate-500">
-            <span>Date Generated: <strong>{new Date().toLocaleDateString()}</strong></span>
-          </div>
-        </div>
-
-        {/* Individual Student Bio Header — ONLY shown when a specific student is matched/selected */}
-        {matchedStudent && (
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4 text-xs">
-            <div className="w-16 h-20 rounded-lg bg-emerald-800 text-white flex items-center justify-center font-bold text-xl overflow-hidden shrink-0">
-              {matchedStudent.photoUrl ? (
-                <img src={matchedStudent.photoUrl} alt={matchedStudent.name} className="w-full h-full object-cover" />
-              ) : (
-                <User className="w-7 h-7" />
-              )}
+        {!isBatchMarksheetMode && (
+          <>
+            {/* Printable Official Header */}
+            <div className="border-b-2 border-emerald-900 pb-4 text-center space-y-1">
+              <div className="flex justify-center mb-2">
+                <img
+                  src="/gifs_logo.png"
+                  alt="Green Island Foundation School"
+                  className="h-16 w-auto object-contain mx-auto"
+                />
+              </div>
+              <h1 className="text-xl font-extrabold tracking-wide text-slate-900">
+                {settings.schoolName || 'Green Island Foundation School'}
+              </h1>
+              <p className="text-xs text-emerald-800 font-bold">
+                {settings.schoolSubtitle || '(A Project of GIT)'}
+              </p>
+              <p className="text-[11px] text-slate-500 font-medium">
+                {settings.schoolAddress} • Phone: {settings.schoolPhone} • {settings.schoolEmail}
+              </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-1 flex-1">
+
+            {/* Report Title */}
+            <div className="flex flex-wrap items-center justify-between text-xs gap-2">
               <div>
-                <span className="text-slate-500">Student Name:</span>{' '}
-                <strong className="text-slate-900">{matchedStudent.name}</strong>
+                <h3 className="text-sm font-bold text-slate-900 uppercase">
+                  {selectedReport.name}
+                  {isExamResultReport && activeExam ? ` — ${activeExam.name}` : ''}
+                  {isExamResultReport && effectiveSubject !== 'ALL' ? ` (${effectiveSubject})` : ''}
+                </h3>
+                <p className="text-slate-500">
+                  Scope: <strong>{scopeLabel}</strong> • Academic Year: <strong>{settings.academicYear}</strong>
+                </p>
               </div>
-              <div>
-                <span className="text-slate-500">Roll / Adm No:</span>{' '}
-                <strong className="font-mono">{matchedStudent.rollNo} / {matchedStudent.admissionNo}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Class & Section:</span>{' '}
-                <strong>{matchedStudent.className} - {matchedStudent.sectionName}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Father's Name:</span>{' '}
-                <strong>{matchedStudent.fatherName}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Contact:</span>{' '}
-                <strong className="font-mono">{matchedStudent.parentContact}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Status:</span>{' '}
-                <strong className="text-emerald-700">{matchedStudent.status}</strong>
+              <div className="text-right text-slate-500">
+                <span>Date Generated: <strong>{new Date().toLocaleDateString()}</strong></span>
               </div>
             </div>
-          </div>
+
+            {/* Individual Student Bio Header — ONLY shown when a specific student is matched/selected */}
+            {matchedStudent && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4 text-xs">
+                <div className="w-16 h-20 rounded-lg bg-emerald-800 text-white flex items-center justify-center font-bold text-xl overflow-hidden shrink-0">
+                  {matchedStudent.photoUrl ? (
+                    <img src={matchedStudent.photoUrl} alt={matchedStudent.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <User className="w-7 h-7" />
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-1 flex-1">
+                  <div>
+                    <span className="text-slate-500">Student Name:</span>{' '}
+                    <strong className="text-slate-900">{matchedStudent.name}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Roll / Adm No:</span>{' '}
+                    <strong className="font-mono">{matchedStudent.rollNo} / {matchedStudent.admissionNo}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Class & Section:</span>{' '}
+                    <strong>{matchedStudent.className} - {matchedStudent.sectionName}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Father's Name:</span>{' '}
+                    <strong>{matchedStudent.fatherName}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Contact:</span>{' '}
+                    <strong className="font-mono">{matchedStudent.parentContact}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Status:</span>{' '}
+                    <strong className="text-emerald-700">{matchedStudent.status}</strong>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
         )}
 
-        {/* Exam Result Reports Preview (2-8, 18, 19) */}
+        {/* Exam Result Reports Preview (2-8, 18, 19, 24) */}
         {isExamResultReport ? (
           !activeExam ? (
             <div className="p-8 bg-amber-50/70 rounded-xl border border-amber-200 text-center space-y-2">
@@ -1004,6 +1066,269 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
               <p className="text-xs text-amber-800">
                 Create or select an examination under <strong>Examinations & Marks</strong> first, or choose a non-exam report (such as Attendance, Alerts, Hygiene, or Parent Meetings) from the Report Type dropdown above.
               </p>
+            </div>
+          ) : isBatchMarksheetMode && consolidatedPreview ? (
+            <div className="space-y-5">
+              {(() => {
+                const highlightThresh = Math.max(activeExam.passingPercentage ?? 60, settings.lowMarksThreshold || 60);
+                const cardsLimit = 25;
+                const totalCards = consolidatedPreview.rows.length;
+                const cardsToDisplay = showAllRows
+                  ? consolidatedPreview.rows
+                  : consolidatedPreview.rows.slice(0, cardsLimit);
+
+                return (
+                  <>
+                    <div className="bg-white rounded-2xl border border-emerald-200 shadow-xs p-4 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+                      <div>
+                        <div className="font-bold text-emerald-950 text-sm">
+                          Individual A4 Report Cards — {activeExam.name} ({scopeLabel})
+                        </div>
+                        <p className="text-slate-600 mt-0.5">
+                          <strong>{totalCards}</strong> separate A4 student marksheet{totalCards === 1 ? '' : 's'} ready (1 student card per A4 page in PDF & Print; scores below {highlightThresh}% highlighted).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={totalCards === 0}
+                        onClick={handleExportBatchMarksheetsPDF}
+                        className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold rounded-xl shadow-xs flex items-center gap-1.5"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>Download All {totalCards} A4 Report Cards (PDF)</span>
+                      </button>
+                    </div>
+
+                    {totalCards === 0 ? (
+                      <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+                        No active students found in {scopeLabel}.
+                      </div>
+                    ) : (
+                      <div className="space-y-6">
+                        {cardsToDisplay.map((r, cardIdx) => {
+                          const std = r.student;
+                          const studentPapers = getStudentEnrolledPapers(activeExam, std);
+                          const overallBelow = r.percentage !== null && r.percentage < highlightThresh;
+                          return (
+                            <div
+                              key={std.id}
+                              className="bg-white rounded-2xl border-2 border-slate-300 shadow-xs p-6 sm:p-8 space-y-5 break-after-page"
+                            >
+                              {/* Individual Card School Banner */}
+                              <div className="border-b-2 border-emerald-900 pb-3 flex items-center justify-between gap-4">
+                                <div className="flex items-center gap-3">
+                                  <img
+                                    src="/gifs_logo.png"
+                                    alt="Green Island Foundation School"
+                                    className="h-12 w-auto object-contain shrink-0"
+                                  />
+                                  <div>
+                                    <h3 className="text-base font-extrabold text-slate-900 tracking-wide">
+                                      {settings.schoolName || 'Green Island Foundation School'}
+                                    </h3>
+                                    <p className="text-[11px] font-bold text-emerald-800">
+                                      {settings.schoolSubtitle || '(A Project of GIT)'} • {settings.schoolAddress}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="text-right text-xs">
+                                  <div className="px-2.5 py-1 rounded-lg bg-emerald-900 text-white font-bold uppercase text-[10px]">
+                                    Official Report Card
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 mt-1">
+                                    {activeExam.name} ({activeExam.category})
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Student Particulars */}
+                              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4 text-xs">
+                                <div className="w-14 h-16 rounded-lg bg-emerald-800 text-white flex items-center justify-center font-bold overflow-hidden shrink-0">
+                                  {std.photoUrl ? (
+                                    <img src={std.photoUrl} alt={std.name} className="w-full h-full object-cover" />
+                                  ) : (
+                                    <User className="w-6 h-6" />
+                                  )}
+                                </div>
+                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1 flex-1">
+                                  <div>
+                                    <span className="text-slate-500">Student:</span>{' '}
+                                    <strong className="text-slate-900">{std.name}</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500">Roll #:</span>{' '}
+                                    <strong className="font-mono">{std.rollNo}</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500">Adm #:</span>{' '}
+                                    <strong className="font-mono">{std.admissionNo}</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500">Class / Sec:</span>{' '}
+                                    <strong>{std.className} - Sec {std.sectionId}</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500">Father's Name:</span>{' '}
+                                    <strong>{std.fatherName}</strong>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500">Exam Date:</span>{' '}
+                                    <strong className="font-mono">{activeExam.date}</strong>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Subject Marks Table */}
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs border-collapse border border-slate-200">
+                                  <thead className="bg-emerald-900 text-white uppercase font-bold text-[10px]">
+                                    <tr>
+                                      <th className="py-2 px-2.5 text-center border border-emerald-800">#</th>
+                                      <th className="py-2 px-3 border border-emerald-800">Subject</th>
+                                      <th className="py-2 px-2.5 text-center border border-emerald-800">Max Marks</th>
+                                      <th className="py-2 px-2.5 text-center border border-emerald-800">Pass Marks</th>
+                                      <th className="py-2 px-2.5 text-center border border-emerald-800">Obtained</th>
+                                      <th className="py-2 px-2.5 text-center border border-emerald-800">Percentage</th>
+                                      <th className="py-2 px-2.5 text-center border border-emerald-800">Grade</th>
+                                      <th className="py-2 px-2.5 text-center border border-emerald-800">Status</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-200">
+                                    {studentPapers.map((p, pIdx) => {
+                                      const m = r.subjectMarks[p.subjectName];
+                                      const isLeave = m?.attendanceStatus === 'Leave';
+                                      const isAbsent = m?.attendanceStatus === 'Absent';
+                                      const hasMark = !isLeave && m && m.obtainedMarks !== null;
+                                      const isBelow =
+                                        hasMark && (m.isLow || (m.percentage !== null && m.percentage < highlightThresh));
+                                      return (
+                                        <tr
+                                          key={p.subjectName}
+                                          className={
+                                            isLeave
+                                              ? 'bg-amber-50/70 text-amber-950'
+                                              : isBelow
+                                              ? 'bg-rose-100/80 text-rose-950 font-semibold'
+                                              : ''
+                                          }
+                                        >
+                                          <td className="py-2 px-2.5 text-center border border-slate-200">{pIdx + 1}</td>
+                                          <td className="py-2 px-3 font-semibold border border-slate-200">{p.subjectName}</td>
+                                          <td className="py-2 px-2.5 text-center font-mono border border-slate-200">
+                                            {isLeave ? <span className="line-through text-slate-400">{p.totalMarks}</span> : p.totalMarks}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-center font-mono border border-slate-200">
+                                            {isLeave ? '-' : p.passMarks}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-center font-mono font-bold border border-slate-200">
+                                            {isLeave ? 'Leave' : isAbsent ? 'AB (0)' : hasMark ? m.obtainedMarks : '-'}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-center font-mono font-bold border border-slate-200">
+                                            {isLeave ? 'Excluded' : hasMark && m.percentage !== null ? `${m.percentage}%` : '-'}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-center font-bold border border-slate-200">
+                                            {isLeave ? 'Leave' : hasMark ? m.grade : 'N/A'}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-center font-bold text-[10px] border border-slate-200">
+                                            {isLeave
+                                              ? 'LEAVE'
+                                              : isAbsent
+                                              ? 'ABSENT'
+                                              : hasMark
+                                              ? m.isLow
+                                                ? 'FAIL'
+                                                : isBelow
+                                                ? `BELOW ${highlightThresh}%`
+                                                : 'PASS'
+                                              : 'PENDING'}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {/* Overall Result Summary Strip */}
+                              <div
+                                className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+                                  overallBelow
+                                    ? 'bg-rose-50 border-rose-200 text-rose-950'
+                                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                                }`}
+                              >
+                                <div>
+                                  Grand Total:{' '}
+                                  <strong className="font-mono">
+                                    {r.totalMaxEntered > 0
+                                      ? `${r.totalObtained} / ${r.totalMaxEntered}`
+                                      : r.result === 'LEAVE'
+                                      ? 'Leave'
+                                      : 'Pending'}
+                                  </strong>
+                                </div>
+                                <div>
+                                  Overall %:{' '}
+                                  <strong className="font-mono">
+                                    {r.percentage !== null ? `${r.percentage}%` : r.result === 'LEAVE' ? 'Leave' : 'N/A'}
+                                  </strong>
+                                </div>
+                                <div>
+                                  Grade: <strong>{r.grade}</strong>
+                                </div>
+                                <div>
+                                  Position:{' '}
+                                  <strong>
+                                    {r.rank ? `#${r.rank} of ${consolidatedPreview.stats.appearedCount}` : 'N/A'}
+                                  </strong>
+                                </div>
+                                <div>
+                                  Result:{' '}
+                                  <span
+                                    className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                                      r.result === 'PASS'
+                                        ? 'bg-emerald-700 text-white'
+                                        : r.result === 'FAIL'
+                                        ? 'bg-rose-700 text-white'
+                                        : 'bg-amber-200 text-amber-900'
+                                    }`}
+                                  >
+                                    {r.result}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Signatures Footer for this Student Card */}
+                              <div className="pt-5 flex items-center justify-between text-[11px] text-slate-600">
+                                <div className="border-t border-slate-400 w-36 pt-1 font-semibold">Class Teacher</div>
+                                <div className="border-t border-slate-400 w-36 pt-1 font-semibold text-center">Parent / Guardian</div>
+                                <div className="border-t border-slate-400 w-36 pt-1 font-semibold text-right">Principal ({cardIdx + 1}/{totalCards})</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {totalCards > cardsLimit && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-white border border-slate-200 text-xs no-print">
+                            <span className="text-slate-600">
+                              {showAllRows
+                                ? `Showing all ${totalCards} A4 report cards.`
+                                : `Showing first ${cardsLimit} of ${totalCards} A4 report cards for fast preview (Download PDF exports all ${totalCards} student cards).`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowAllRows((prev) => !prev)}
+                              className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold transition-colors"
+                            >
+                              {showAllRows ? `Collapse to First ${cardsLimit}` : `Show All ${totalCards} Cards`}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           ) : effectiveSubject !== 'ALL' && subjectPreview ? (
             <div className="space-y-3">
@@ -1378,11 +1703,13 @@ export const ReportsCenter: React.FC<{ onSelectStudent: (id: string) => void }> 
           </div>
         ) : null}
 
-        {/* Signatures Footer */}
-        <div className="pt-8 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
-          <div className="border-t border-slate-400 w-44 pt-1 font-semibold">Class Teacher Signature</div>
-          <div className="border-t border-slate-400 w-44 pt-1 font-semibold text-right">Principal / Head of School</div>
-        </div>
+        {/* Signatures Footer (Single Table Reports) */}
+        {!isBatchMarksheetMode && (
+          <div className="pt-8 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+            <div className="border-t border-slate-400 w-44 pt-1 font-semibold">Class Teacher Signature</div>
+            <div className="border-t border-slate-400 w-44 pt-1 font-semibold text-right">Principal / Head of School</div>
+          </div>
+        )}
       </div>
     </div>
   );

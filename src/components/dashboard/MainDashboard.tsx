@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { StorageService } from '../../db/storage';
 import { useAuth } from '../../context/AuthContext';
 import { useCloudSyncTick } from '../../hooks/useCloudSync';
@@ -9,19 +9,20 @@ import {
   AlertTriangle,
   BookOpen,
   ShieldAlert,
-  ArrowUpRight,
   Clock,
   PhoneCall,
   CheckCircle2,
   XCircle,
-  FileCheck,
   TrendingDown,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Filter,
   Sparkles,
   Lock,
   LogIn,
 } from 'lucide-react';
-import { StudentAlert, AlertSeverity } from '../../types';
+import { Student } from '../../types';
 import { getMarkExactPercentage, isMarkAbsent, isMarkLeave } from '../../utils/examExcelUtils';
 
 interface MainDashboardProps {
@@ -57,21 +58,133 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
   const complaints = useMemo(() => StorageService.getComplaints(), [syncTick]);
   const parentMeetings = useMemo(() => StorageService.getParentMeetings(), [syncTick]);
 
+  // Dashboard Global Class & Section Filter + Hidden-by-Default Alert List Toggle
+  const [dashboardClassId, setDashboardClassId] = useState<string>('ALL');
+  const [dashboardSectionId, setDashboardSectionId] = useState<string>('ALL');
+  const [isAlertDetailsOpen, setIsAlertDetailsOpen] = useState<boolean>(false);
+
+  const selectedDashboardClass = useMemo(
+    () => classes.find((c) => c.id === dashboardClassId) || null,
+    [classes, dashboardClassId]
+  );
+
+  const availableDashboardSections = useMemo(() => {
+    if (selectedDashboardClass?.sections?.length) {
+      return selectedDashboardClass.sections;
+    }
+    const secSet = new Set<string>();
+    classes.forEach((c) => (c.sections || []).forEach((s) => secSet.add(s)));
+    const arr = Array.from(secSet).sort();
+    return arr.length > 0 ? arr : ['A', 'B', 'C', 'D'];
+  }, [selectedDashboardClass, classes]);
+
+  const handleDashboardClassChange = (nextClassId: string) => {
+    setDashboardClassId(nextClassId);
+    setDashboardSectionId('ALL');
+    if (nextClassId === 'ALL') {
+      setIsAlertDetailsOpen(false);
+    } else {
+      setIsAlertDetailsOpen(true);
+    }
+  };
+
+  const handleDashboardSectionChange = (nextSec: string) => {
+    setDashboardSectionId(nextSec);
+    if (dashboardClassId !== 'ALL' || nextSec !== 'ALL') {
+      setIsAlertDetailsOpen(true);
+    }
+  };
+
+  const scopedStudents = useMemo(() => {
+    return students.filter((s) => {
+      if (dashboardClassId !== 'ALL' && s.classId !== dashboardClassId) return false;
+      if (
+        dashboardSectionId !== 'ALL' &&
+        s.sectionId.toUpperCase() !== dashboardSectionId.toUpperCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [students, dashboardClassId, dashboardSectionId]);
+
+  const scopedStudentIdSet = useMemo(() => {
+    return new Set<string>(scopedStudents.map((s) => s.id));
+  }, [scopedStudents]);
+
+  const scopedClassesCount = useMemo(() => {
+    if (dashboardClassId === 'ALL') return classes.length;
+    return selectedDashboardClass ? 1 : 0;
+  }, [classes.length, dashboardClassId, selectedDashboardClass]);
+
+  const scopedSectionsCount = useMemo(() => {
+    if (dashboardClassId === 'ALL') {
+      return classes.reduce((acc, c) => acc + c.sections.length, 0);
+    }
+    if (!selectedDashboardClass) return 0;
+    return dashboardSectionId === 'ALL' ? selectedDashboardClass.sections.length : 1;
+  }, [classes, dashboardClassId, dashboardSectionId, selectedDashboardClass]);
+
   // Compute live alerts from alert engine
   const studentsRequiringContact = useMemo(() => {
     return StorageService.getStudentsRequiringParentContact();
   }, [students, marks, attendance, monitoring, complaints, parentMeetings]);
 
+  const filteredStudentsRequiringContact = useMemo(() => {
+    return studentsRequiringContact.filter((item) => scopedStudentIdSet.has(item.student.id));
+  }, [studentsRequiringContact, scopedStudentIdSet]);
+
+  const classWiseAlertCounts = useMemo(() => {
+    const map = new Map<string, { classId: string; className: string; count: number }>();
+    studentsRequiringContact.forEach((item) => {
+      const cid = item.student.classId;
+      const existing = map.get(cid);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(cid, {
+          classId: cid,
+          className: item.student.className,
+          count: 1,
+        });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      a.className.localeCompare(b.className, undefined, { numeric: true })
+    );
+  }, [studentsRequiringContact]);
+
+  // Scoped records (Attendance, Marks, Complaints, Parent Meetings)
+  const scopedAttendance = useMemo(() => {
+    if (dashboardClassId === 'ALL' && dashboardSectionId === 'ALL') return attendance;
+    return attendance.filter((a) => scopedStudentIdSet.has(a.studentId));
+  }, [attendance, dashboardClassId, dashboardSectionId, scopedStudentIdSet]);
+
+  const scopedMarks = useMemo(() => {
+    if (dashboardClassId === 'ALL' && dashboardSectionId === 'ALL') return marks;
+    return marks.filter((m) => scopedStudentIdSet.has(m.studentId));
+  }, [marks, dashboardClassId, dashboardSectionId, scopedStudentIdSet]);
+
+  const scopedComplaints = useMemo(() => {
+    if (dashboardClassId === 'ALL' && dashboardSectionId === 'ALL') return complaints;
+    return complaints.filter((c) => scopedStudentIdSet.has(c.studentId));
+  }, [complaints, dashboardClassId, dashboardSectionId, scopedStudentIdSet]);
+
+  const scopedParentMeetings = useMemo(() => {
+    if (dashboardClassId === 'ALL' && dashboardSectionId === 'ALL') return parentMeetings;
+    return parentMeetings.filter((m) => scopedStudentIdSet.has(m.studentId));
+  }, [parentMeetings, dashboardClassId, dashboardSectionId, scopedStudentIdSet]);
+
   // Daily stats for current date or latest recorded date
   const latestDate = useMemo(() => {
-    if (attendance.length === 0) return new Date().toISOString().split('T')[0];
-    const dates = attendance.map((a) => a.date).sort();
+    if (scopedAttendance.length === 0) return new Date().toISOString().split('T')[0];
+    const dates = scopedAttendance.map((a) => a.date).sort();
     return dates[dates.length - 1];
-  }, [attendance]);
+  }, [scopedAttendance]);
 
   const todayAttendance = useMemo(() => {
-    return attendance.filter((a) => a.date === latestDate);
-  }, [attendance, latestDate]);
+    return scopedAttendance.filter((a) => a.date === latestDate);
+  }, [scopedAttendance, latestDate]);
 
   const presentCount = todayAttendance.filter((a) => a.status === 'Present').length;
   const absentCount = todayAttendance.filter((a) => a.status === 'Absent').length;
@@ -81,24 +194,23 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
   // Academic stats (<60% low marks, excluding Leave)
   const lowMarksRecords = useMemo(() => {
-    return marks.filter((m) => {
+    return scopedMarks.filter((m) => {
       if (isMarkLeave(m)) return false;
       const exactPct = getMarkExactPercentage(m);
       return (isMarkAbsent(m) || m.obtainedMarks !== null) && exactPct !== null && exactPct < (settings.lowMarksThreshold || 60);
     });
-  }, [marks, settings]);
+  }, [scopedMarks, settings]);
 
   const uniqueLowMarksStudents = useMemo(() => {
     return new Set(lowMarksRecords.map((m) => m.studentId)).size;
   }, [lowMarksRecords]);
 
   // Discipline stats
-  const pendingComplaints = complaints.filter((c) => c.status === 'Pending').length;
+  const pendingComplaints = scopedComplaints.filter((c) => c.status === 'Pending').length;
   const repeatedComplaintsCount = useMemo(() => {
-    // 3 or more complaints in same category
     let count = 0;
     const catMap: Record<string, number> = {};
-    complaints.forEach((c) => {
+    scopedComplaints.forEach((c) => {
       const key = `${c.studentId}_${c.category}`;
       catMap[key] = (catMap[key] || 0) + 1;
       if (catMap[key] === (settings.repeatedComplaintThreshold || 3)) {
@@ -106,21 +218,31 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
       }
     });
     return count;
-  }, [complaints, settings]);
+  }, [scopedComplaints, settings]);
 
   // Consecutive absence count
   const consecutiveAbsenceCount = useMemo(() => {
-    return studentsRequiringContact.filter((item) =>
+    return filteredStudentsRequiringContact.filter((item) =>
       item.alerts.some((a) => a.category === 'Consecutive Absence')
     ).length;
-  }, [studentsRequiringContact]);
+  }, [filteredStudentsRequiringContact]);
 
   // Repeated notebook alerts count
   const repeatedNotebookCount = useMemo(() => {
-    return studentsRequiringContact.filter((item) =>
+    return filteredStudentsRequiringContact.filter((item) =>
       item.alerts.some((a) => a.category === 'Repeated Missing Notebook' || a.category === 'Repeated Missing Textbook')
     ).length;
-  }, [studentsRequiringContact]);
+  }, [filteredStudentsRequiringContact]);
+
+  const studentLookupMap = useMemo(() => {
+    const map = new Map<string, Student>();
+    students.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [students]);
+
+  const currentScopeLabel = `${
+    selectedDashboardClass ? selectedDashboardClass.name : 'All Classes'
+  } • ${dashboardSectionId === 'ALL' ? 'All Sections' : `Section ${dashboardSectionId}`}`;
 
   return (
     <div className="space-y-6">
@@ -204,6 +326,65 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
         </div>
       </div>
 
+      {/* Dashboard Class & Section Filter Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-2.5">
+          <span className="p-2 rounded-xl bg-emerald-100 text-emerald-800 shrink-0">
+            <Filter className="w-4 h-4" />
+          </span>
+          <div>
+            <div className="font-bold text-slate-900">
+              Dashboard Class &amp; Section Filter — <span className="text-emerald-700">{currentScopeLabel}</span>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Filter all dashboard attendance, marks, discipline &amp; alert metrics by Class and Section.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={dashboardClassId}
+            onChange={(e) => handleDashboardClassChange(e.target.value)}
+            className="p-2 rounded-xl border border-slate-300 bg-slate-50 font-bold text-slate-800 min-w-[165px]"
+          >
+            <option value="ALL">All Classes (School-Wide)</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.category})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={dashboardSectionId}
+            onChange={(e) => handleDashboardSectionChange(e.target.value)}
+            className="p-2 rounded-xl border border-slate-300 bg-slate-50 font-bold text-slate-800 min-w-[130px]"
+          >
+            <option value="ALL">All Sections</option>
+            {availableDashboardSections.map((sec) => (
+              <option key={sec} value={sec}>
+                Section {sec}
+              </option>
+            ))}
+          </select>
+
+          {(dashboardClassId !== 'ALL' || dashboardSectionId !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                setDashboardClassId('ALL');
+                setDashboardSectionId('ALL');
+                setIsAlertDetailsOpen(false);
+              }}
+              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition-colors"
+            >
+              Reset All
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Primary KPI Row */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
         {/* Total Students */}
@@ -213,24 +394,24 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             <Users className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
-            {students.length}
+            {scopedStudents.length}
           </div>
           <div className="mt-1 text-[11px] text-emerald-600 font-medium">
-            {students.filter((s) => s.status === 'Active').length} Active
+            {scopedStudents.filter((s) => s.status === 'Active').length} Active
           </div>
         </div>
 
         {/* Classes & Sections */}
         <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-medium">Classes & O Levels</span>
+            <span className="text-xs font-medium">Classes &amp; Scope</span>
             <BookOpen className="w-4 h-4 text-blue-600" />
           </div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
-            {classes.length}
+            {scopedClassesCount}
           </div>
           <div className="mt-1 text-[11px] text-slate-500">
-            {classes.reduce((acc, c) => acc + c.sections.length, 0)} Active Sections
+            {scopedSectionsCount} Active Section{scopedSectionsCount === 1 ? '' : 's'}
           </div>
         </div>
 
@@ -285,7 +466,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             <ShieldAlert className="w-4 h-4 text-amber-600" />
           </div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
-            {complaints.length}
+            {scopedComplaints.length}
           </div>
           <div className="mt-1 text-[11px] text-rose-600 font-bold">
             {repeatedComplaintsCount} Repeated (3x alert)
@@ -293,19 +474,24 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
         </div>
       </div>
 
-      {/* CRITICAL DASHBOARD SECTION: STUDENTS REQUIRING PARENT CONTACT (Section 5 & 13) */}
+      {/* CRITICAL DASHBOARD SECTION: STUDENTS REQUIRING PARENT CONTACT (Collapsed by default; Class/Section filtered) */}
       <div className="bg-white rounded-2xl border-2 border-rose-200 shadow-md overflow-hidden">
         <div className="bg-gradient-to-r from-rose-50 via-amber-50 to-orange-50 px-5 py-3.5 border-b border-rose-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center font-bold">
+            <div className="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center font-bold shrink-0">
               <AlertTriangle className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-rose-950 uppercase tracking-wider flex items-center gap-2">
-                STUDENTS REQUIRING PARENT CONTACT
+              <h3 className="text-sm font-bold text-rose-950 uppercase tracking-wider flex flex-wrap items-center gap-2">
+                <span>STUDENTS REQUIRING PARENT CONTACT</span>
                 <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-rose-600 text-white">
-                  {studentsRequiringContact.length} Pending Actions
+                  {filteredStudentsRequiringContact.length} Pending Actions
                 </span>
+                {(dashboardClassId !== 'ALL' || dashboardSectionId !== 'ALL') && (
+                  <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-white text-rose-800 border border-rose-200">
+                    {currentScopeLabel}
+                  </span>
+                )}
               </h3>
               <p className="text-xs text-rose-800">
                 Triggered automatically by low marks (&lt;60%), 2+ consecutive absences, repeated missing notebooks/books, or 3 repeated complaints.
@@ -313,22 +499,83 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
             </div>
           </div>
 
-          {canOpenOperationsTabs && (
-            <button
-              onClick={() => onNavigateToTab('alerts')}
-              className="text-xs font-bold text-rose-700 hover:text-rose-900 flex items-center space-x-1 hover:underline"
-            >
-              <span>Open Dedicated Parent Action Desk</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {filteredStudentsRequiringContact.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsAlertDetailsOpen((prev) => !prev)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors border shadow-xs ${
+                  isAlertDetailsOpen
+                    ? 'bg-rose-700 hover:bg-rose-800 text-white border-rose-700'
+                    : 'bg-white hover:bg-rose-100 text-rose-800 border-rose-300'
+                }`}
+              >
+                {isAlertDetailsOpen ? (
+                  <>
+                    <ChevronUp className="w-4 h-4" />
+                    <span>Collapse Details</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-4 h-4" />
+                    <span>Show Alert Details ({filteredStudentsRequiringContact.length})</span>
+                  </>
+                )}
+              </button>
+            )}
+            {canOpenOperationsTabs && (
+              <button
+                onClick={() => onNavigateToTab('alerts')}
+                className="text-xs font-bold text-rose-700 hover:text-rose-900 flex items-center space-x-1 hover:underline"
+              >
+                <span>Open Dedicated Parent Action Desk</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {studentsRequiringContact.length === 0 ? (
+        {filteredStudentsRequiringContact.length === 0 ? (
           <div className="p-8 text-center text-slate-500">
             <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
-            <p className="text-sm font-semibold text-slate-700">All Student Profiles in Good Standing</p>
-            <p className="text-xs text-slate-400">No active RED or ORANGE early warning alerts at this time.</p>
+            <p className="text-sm font-semibold text-slate-700">
+              All Student Profiles in {currentScopeLabel} in Good Standing
+            </p>
+            <p className="text-xs text-slate-400">No active RED or ORANGE early warning alerts in this scope.</p>
+          </div>
+        ) : !isAlertDetailsOpen ? (
+          <div className="p-5 bg-rose-50/20 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-slate-700 font-medium">
+                Student-level alerts are collapsed for clarity. Select a Class/Section above, click any class count below, or click <strong>Show Alert Details</strong> to inspect the list.
+              </p>
+            </div>
+            {classWiseAlertCounts.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="text-[11px] font-bold text-slate-500 uppercase">By Class:</span>
+                {classWiseAlertCounts.map((c) => {
+                  const isActiveCls = dashboardClassId === c.classId;
+                  return (
+                    <button
+                      key={c.classId}
+                      type="button"
+                      onClick={() => {
+                        setDashboardClassId(c.classId);
+                        setDashboardSectionId('ALL');
+                        setIsAlertDetailsOpen(true);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                        isActiveCls
+                          ? 'bg-rose-600 border-rose-600 text-white'
+                          : 'bg-white border-rose-200 text-rose-800 hover:bg-rose-50'
+                      }`}
+                    >
+                      {c.className}: {c.count}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -345,7 +592,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {studentsRequiringContact.map((item) => {
+                {filteredStudentsRequiringContact.map((item) => {
                   const { student, alerts, highestSeverity, parentMeeting } = item;
                   const isRed = highestSeverity === 'RED';
 
@@ -450,6 +697,21 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                 })}
               </tbody>
             </table>
+            {filteredStudentsRequiringContact.length > 8 && (
+              <div className="px-5 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+                <span className="text-slate-500">
+                  Showing {filteredStudentsRequiringContact.length} alert{filteredStudentsRequiringContact.length === 1 ? '' : 's'} in {currentScopeLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsAlertDetailsOpen(false)}
+                  className="px-3 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold flex items-center gap-1 transition-colors"
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  <span>Collapse Alert List</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -565,10 +827,20 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
 
           <div className="space-y-3">
             {lowMarksRecords.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4 text-center">No scores below 60% recorded.</p>
+              <p className="text-xs text-slate-500 py-4 text-center">No scores below 60% recorded in {currentScopeLabel}.</p>
+            ) : dashboardClassId === 'ALL' && !isAlertDetailsOpen ? (
+              <div className="p-4 rounded-xl bg-rose-50/40 border border-rose-100 text-center space-y-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  <strong>{uniqueLowMarksStudents}</strong> students have scores below 60% across <strong>{lowMarksRecords.length}</strong> subject entries.
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Select a Class in the filter bar above or click Show Alert Details to view student-level low mark alerts.
+                </p>
+              </div>
             ) : (
               lowMarksRecords.slice(0, 4).map((rec) => {
                 const isAbsent = isMarkAbsent(rec);
+                const stdInfo = studentLookupMap.get(rec.studentId);
                 return (
                   <div
                     key={rec.id}
@@ -581,7 +853,9 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
                       >
                         {rec.studentName}
                       </span>{' '}
-                      <span className="text-slate-400">(Roll #{rec.rollNo})</span>
+                      <span className="text-slate-400">
+                        (Roll #{rec.rollNo}{stdInfo ? ` • ${stdInfo.className}-${stdInfo.sectionId}` : ''})
+                      </span>
                       <div className="text-[11px] text-slate-500">
                         {rec.subjectName} • {isAbsent ? `AB (0)/${rec.totalMarks}` : `${rec.obtainedMarks}/${rec.totalMarks}`}
                       </div>
@@ -672,7 +946,7 @@ export const MainDashboard: React.FC<MainDashboardProps> = ({
               <div>
                 <div className="font-bold text-emerald-950">Parent Communication</div>
                 <div className="text-[11px] text-emerald-800">
-                  {parentMeetings.length} total meetings recorded • {parentMeetings.filter((m) => m.meetingStatus === 'Scheduled').length} upcoming
+                  {scopedParentMeetings.length} total meetings recorded • {scopedParentMeetings.filter((m) => m.meetingStatus === 'Scheduled').length} upcoming
                 </div>
               </div>
               {canOpenOperationsTabs && (

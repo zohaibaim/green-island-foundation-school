@@ -649,14 +649,16 @@ export function generateSubjectWiseResultPDF(
   doc.save(`GIFS_Subject_Result_${safeSubj}_${safeCls}_${safeSec}.pdf`);
 }
 
-export function generateStudentResultCardPDF(
+function renderStudentResultCardOnPage(
+  doc: jsPDF,
   exam: Examination,
   row: ConsolidatedStudentResult,
   totalAppearedInScope: number,
-  settings?: SystemSettings
+  settings?: SystemSettings,
+  cardIndexLabel?: string
 ): void {
-  const doc = new jsPDF({ orientation: 'portrait' });
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
   const std = row.student;
   const papers = getStudentEnrolledPapers(exam, std);
   const passingPct = exam.passingPercentage ?? 60;
@@ -664,7 +666,7 @@ export function generateStudentResultCardPDF(
 
   drawSchoolPdfBanner(
     doc,
-    `OFFICIAL STUDENT MARKSHEET — ${exam.name.toUpperCase()}`,
+    `OFFICIAL STUDENT MARKSHEET / REPORT CARD — ${exam.name.toUpperCase()}`,
     `Term: ${exam.category} | Exam Date: ${exam.date} | Pass: ${passingPct}% | Highlighted Subjects = Below ${highlightThresh}%`,
     settings
   );
@@ -678,14 +680,20 @@ export function generateStudentResultCardPDF(
     }
   }
 
+  // Student Details Box
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(14, 43, std.photoUrl?.startsWith('data:image/') ? pageWidth - 54 : pageWidth - 28, 20, 2, 2, 'FD');
+
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Student Name: ${std.name}`, 14, 48);
+  doc.text(`Student Name: ${std.name}`, 17, 49);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(`Roll No: ${std.rollNo}   |   Admission No: ${std.admissionNo}`, 14, 53.5);
-  doc.text(`Class & Section: ${std.className} - ${std.sectionName}   |   Father's Name: ${std.fatherName}`, 14, 59);
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Roll No: ${std.rollNo}   |   Admission No: ${std.admissionNo}`, 17, 54.5);
+  doc.text(`Class & Section: ${std.className} - ${std.sectionName}   |   Father's Name: ${std.fatherName}`, 17, 60);
 
   const head = [['#', 'Subject', 'Max Marks', 'Pass Marks', 'Obtained', 'Percentage', 'Grade', 'Status']];
   const body = papers.map((p, idx) => {
@@ -706,10 +714,12 @@ export function generateStudentResultCardPDF(
       isLeave ? `${p.totalMarks} (Excl)` : p.totalMarks,
       isLeave ? '-' : p.passMarks,
       isLeave ? 'Leave' : isAbsent ? 'AB (0)' : hasMark ? String(m.obtainedMarks) : '-',
-      isLeave ? '-' : hasMark && m.percentage !== null ? `${m.percentage}%` : '-',
+      isLeave ? 'Excluded' : hasMark && m.percentage !== null ? `${m.percentage}%` : '-',
       isLeave ? 'Leave' : hasMark ? m.grade : 'N/A',
       isLeave
         ? 'LEAVE'
+        : isAbsent
+        ? 'ABSENT'
         : hasMark
         ? m.isLow
           ? 'FAIL'
@@ -721,19 +731,29 @@ export function generateStudentResultCardPDF(
   });
 
   autoTable(doc, {
-    startY: 65,
+    startY: 67,
     head,
-    body,
+    body: body.length > 0 ? body : [['-', 'No subjects configured for this class', '-', '-', '-', '-', '-', '-']],
     theme: 'grid',
     headStyles: {
       fillColor: [6, 95, 70],
       textColor: 255,
       fontStyle: 'bold',
       fontSize: 8.5,
+      halign: 'center',
     },
     styles: {
       fontSize: 8.5,
-      cellPadding: 3,
+      cellPadding: 2.8,
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      2: { halign: 'center' },
+      3: { halign: 'center' },
+      4: { halign: 'center', fontStyle: 'bold' },
+      5: { halign: 'center', fontStyle: 'bold' },
+      6: { halign: 'center', fontStyle: 'bold' },
+      7: { halign: 'center', fontStyle: 'bold' },
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252],
@@ -759,20 +779,91 @@ export function generateStudentResultCardPDF(
   });
 
   const finalY = (doc as any).lastAutoTable?.finalY || 150;
+  doc.setDrawColor(203, 213, 225);
   doc.setFillColor(241, 245, 249);
-  doc.roundedRect(14, finalY + 6, pageWidth - 28, 18, 2, 2, 'F');
+  doc.roundedRect(14, finalY + 6, pageWidth - 28, 18, 2, 2, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
+  const grandTotalText =
+    row.totalMaxEntered > 0
+      ? `${row.totalObtained} / ${row.totalMaxEntered}`
+      : row.result === 'LEAVE'
+      ? 'Leave'
+      : 'Pending';
   doc.text(
-    `Grand Total: ${row.totalObtained} / ${row.totalMaxEntered || row.examGrandTotal}   |   Overall %: ${row.percentage !== null ? `${row.percentage}%` : 'N/A'}   |   Grade: ${row.grade}   |   Result: ${row.result}   |   Position: ${row.rank ? `#${row.rank} of ${totalAppearedInScope}` : 'N/A'}`,
+    `Grand Total: ${grandTotalText}   |   Overall %: ${row.percentage !== null ? `${row.percentage}%` : row.result === 'LEAVE' ? 'Leave' : 'N/A'}   |   Grade: ${row.grade}   |   Result: ${row.result}   |   Position: ${row.rank ? `#${row.rank} of ${totalAppearedInScope}` : 'N/A'}`,
     pageWidth / 2,
     finalY + 17,
     { align: 'center' }
   );
 
-  (doc as any).lastAutoTable = { finalY: finalY + 28 };
-  drawSignatureFooter(doc);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    'Grading Key: A* (90%+)  |  A (80-89%)  |  B (70-79%)  |  C (60-69%)  |  U (<60% - Needs Improvement)',
+    pageWidth / 2,
+    finalY + 30,
+    { align: 'center' }
+  );
 
-  doc.save(`GIFS_Marksheet_${std.name.replace(/[^a-zA-Z0-9]+/g, '_')}_${exam.name.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`);
+  const sigY = Math.min(Math.max(finalY + 48, 235), pageHeight - 22);
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('___________________________', 18, sigY);
+  doc.text('Class Teacher Signature', 18, sigY + 5);
+
+  doc.text('___________________________', pageWidth / 2 - 22, sigY);
+  doc.text('Parent / Guardian Signature', pageWidth / 2 - 22, sigY + 5);
+
+  doc.text('___________________________', pageWidth - 68, sigY);
+  doc.text('Principal / Head of School', pageWidth - 68, sigY + 5);
+
+  if (cardIndexLabel) {
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(cardIndexLabel, pageWidth / 2, pageHeight - 7, { align: 'center' });
+  }
+}
+
+export function generateStudentResultCardPDF(
+  exam: Examination,
+  row: ConsolidatedStudentResult,
+  totalAppearedInScope: number,
+  settings?: SystemSettings
+): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderStudentResultCardOnPage(doc, exam, row, totalAppearedInScope, settings);
+  doc.save(`GIFS_Marksheet_${row.student.name.replace(/[^a-zA-Z0-9]+/g, '_')}_${exam.name.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`);
+}
+
+export function generateBatchStudentResultCardsPDF(
+  exam: Examination,
+  className: string,
+  sectionLabel: string,
+  rows: ConsolidatedStudentResult[],
+  totalAppearedInScope: number,
+  settings?: SystemSettings
+): void {
+  if (!rows || rows.length === 0) return;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  rows.forEach((row, idx) => {
+    if (idx > 0) {
+      doc.addPage('a4', 'portrait');
+    }
+    renderStudentResultCardOnPage(
+      doc,
+      exam,
+      row,
+      totalAppearedInScope,
+      settings,
+      `Student Marksheet ${idx + 1} of ${rows.length} — ${className} (${sectionLabel})`
+    );
+  });
+
+  const safeExam = exam.name.replace(/[^a-zA-Z0-9]+/g, '_');
+  const safeCls = className.replace(/[^a-zA-Z0-9]+/g, '_');
+  const safeSec = sectionLabel.replace(/[^a-zA-Z0-9]+/g, '_');
+  doc.save(`GIFS_Individual_Report_Cards_${safeExam}_${safeCls}_${safeSec}.pdf`);
 }

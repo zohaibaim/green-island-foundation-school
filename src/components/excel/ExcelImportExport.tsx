@@ -59,7 +59,8 @@ const TEMPLATE_COLUMNS: { key: string; required: boolean; example: string }[] = 
 export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => void }> = ({
   onNavigateToStudent,
 }) => {
-  const { currentUser, currentRole, canEnterMarksForSubject, canBulkUploadExamMarks } = useAuth();
+  const { currentUser, currentRole, canEnterMarksForSubject, canBulkUploadExamMarks, canAccessAdminSettings } = useAuth();
+  const isAdmin = canAccessAdminSettings();
   const [syncTick, setSyncTick] = useState(0);
   useCloudSync((keys) => {
     if (
@@ -987,18 +988,37 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
 
   const handleConfirmMarksImportFromHub = () => {
     if (!marksParseResult || !activeMarksExamGroup || marksParseResult.recordsToSave.length === 0) return;
+    const existingKeys = new Set(
+      allMarksList.map(
+        (m) => `${m.examinationId}::${m.studentId}::${String(m.subjectName || '').trim().toLowerCase()}`
+      )
+    );
+    let replacedCount = 0;
+    let addedCount = 0;
+    marksParseResult.recordsToSave.forEach((rec) => {
+      const k = `${rec.examinationId}::${rec.studentId}::${String(rec.subjectName || '').trim().toLowerCase()}`;
+      if (existingKeys.has(k)) replacedCount += 1;
+      else addedCount += 1;
+    });
     StorageService.saveBulkMarks(marksParseResult.recordsToSave);
     const scopeText =
       marksParseResult.scopeSummary ||
       `${marksSelectedClasses.map((c) => c.name).join(', ')} • Sections: ${effectiveSelectedSections.join(', ')}`;
+    const breakdownText =
+      replacedCount > 0 && addedCount > 0
+        ? `${addedCount} new & ${replacedCount} replaced`
+        : replacedCount > 0
+        ? `${replacedCount} existing marks replaced with updated values`
+        : `${addedCount} new`;
     setMarksImportSuccess(
-      `Successfully saved/updated ${marksParseResult.recordsToSave.length} subject mark entries for ${marksParseResult.validStudentsCount} students across ${scopeText} (${activeMarksExamGroup.name})!`
+      `Successfully saved ${marksParseResult.recordsToSave.length} subject mark entries (${breakdownText}) for ${marksParseResult.validStudentsCount} students across ${scopeText} (${activeMarksExamGroup.name})!`
     );
     setMarksParseResult(null);
     setMarksExcelFileNames([]);
   };
 
   const openCleanMarksModal = () => {
+    if (!isAdmin) return;
     setCleanClassIds([...marksSelectedClassIds]);
     setCleanScopeMode(activeMarksExamGroup ? 'selected_exam' : 'all_exams');
     setIsCleanMarksModalOpen(true);
@@ -1037,7 +1057,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
   }, [allMarksList, cleanClassIds, cleanTargetExamIds]);
 
   const handleConfirmCleanMarks = () => {
-    if (cleanClassIds.length === 0 || marksCountToClean === 0) return;
+    if (!isAdmin || cleanClassIds.length === 0 || marksCountToClean === 0) return;
     const removed = StorageService.clearMarksForClasses(cleanClassIds, cleanTargetExamIds);
     const cleanedNames = classes
       .filter((c) => cleanClassIds.includes(c.id))
@@ -1349,12 +1369,12 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                       <span>All Sections (.xlsx)</span>
                     </button>
                   )}
-                  {canBulkUploadExamMarks() && (
+                  {isAdmin && (
                     <button
                       type="button"
                       onClick={openCleanMarksModal}
                       className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold rounded-xl flex items-center gap-1.5 transition-colors"
-                      title="Clean uploaded marks for one or multiple classes so you can re-upload freshly"
+                      title="Clean uploaded marks for one or multiple classes (Admin Only)"
                     >
                       <Trash2 className="w-4 h-4" />
                       <span>Clean Class Marks</span>
@@ -1377,7 +1397,7 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
                   Upload Filled Exam Marks Excel File(s) (.xlsx) — Single or Multiple Sections / Classes
                 </div>
                 <p className="text-[11px] text-slate-500 max-w-xl mx-auto">
-                  You can select <strong>multiple section files at once</strong> (e.g. Section A, Section B, Section C .xlsx files together) OR one combined multi-sheet workbook. Each student's marks automatically route to their exact Class &amp; Section.
+                  You can select <strong>multiple section files at once</strong> (e.g. Section A, Section B, Section C .xlsx files together) OR one combined multi-sheet workbook. Each student&apos;s marks automatically route to their exact Class &amp; Section, and <strong>re-uploading a corrected file automatically replaces previous marks</strong>.
                 </p>
                 <div className="pt-1">
                   <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl cursor-pointer shadow-xs">
@@ -2090,8 +2110,8 @@ export const ExcelImportExport: React.FC<{ onNavigateToStudent: (id: string) => 
         </div>
       )}
 
-      {/* Multi-Class Clean Uploaded Marks Modal */}
-      {isCleanMarksModalOpen && (
+      {/* Multi-Class Clean Uploaded Marks Modal (Admin Only) */}
+      {isAdmin && isCleanMarksModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
           <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200">
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-rose-50/70">

@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { ClassGrade, ExamSubjectGroup, Student } from '../../types';
 import {
   Users,
@@ -60,6 +61,9 @@ export const StudentSubjectGroupsPanel: React.FC<StudentSubjectGroupsPanelProps>
   onExportSectionSmartTemplate,
   onClose,
 }) => {
+  const { canAccessAdminSettings } = useAuth();
+  const isAdmin = canAccessAdminSettings();
+
   const selectableClasses = useMemo(() => {
     if (!allowedClassIds || allowedClassIds.length === 0) return classes;
     const filtered = classes.filter((c) => allowedClassIds.includes(c.id));
@@ -297,6 +301,7 @@ export const StudentSubjectGroupsPanel: React.FC<StudentSubjectGroupsPanelProps>
   };
 
   const handleDeleteGroup = (grpId: string) => {
+    if (!isAdmin) return;
     const grp = subjectGroups.find((g) => g.id === grpId);
     if (!grp) return;
     const nextMap = { ...studentSubjectMap };
@@ -479,14 +484,16 @@ export const StudentSubjectGroupsPanel: React.FC<StudentSubjectGroupsPanelProps>
                     <span>Template</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => handleDeleteGroup(grp.id)}
-                  title="Remove group"
-                  className="p-0.5 text-slate-400 hover:text-rose-600"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteGroup(grp.id)}
+                    title="Remove group (Admin Only)"
+                    className="p-0.5 text-slate-400 hover:text-rose-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             ))}
           </div>

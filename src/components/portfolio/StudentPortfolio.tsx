@@ -60,7 +60,7 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
   onNavigateToTab,
   onSelectStudent,
 }) => {
-  const { canEditStudentDetails, currentUser } = useAuth();
+  const { canEditStudentDetails, canManageUsers, currentUser } = useAuth();
   const syncTick = useCloudSyncTick();
   const [activeTab, setActiveTab] = useState<number>(1);
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
@@ -266,7 +266,7 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
   };
 
   const handleRemovePassportPhoto = () => {
-    if (!canEditStudentDetails(student)) return;
+    if (!canManageUsers()) return;
     StorageService.updateStudent(student.id, { photoUrl: '' });
     setPhotoMessage('Passport photo removed.');
     setTimeout(() => setPhotoMessage(''), 3000);
@@ -489,11 +489,11 @@ export const StudentPortfolio: React.FC<StudentPortfolioProps> = ({
                       className="hidden"
                     />
                   </label>
-                  {student.photoUrl && (
+                  {canManageUsers() && student.photoUrl && (
                     <button
                       type="button"
                       onClick={handleRemovePassportPhoto}
-                      title="Remove Passport Photo"
+                      title="Remove Passport Photo (Admin Only)"
                       className="p-1 rounded-md bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-300 text-slate-400 hover:text-rose-600"
                     >
                       <Trash2 className="w-3 h-3" />

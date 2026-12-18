@@ -67,7 +67,8 @@ type PaperConfig = {
 export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => void }> = ({
   onSelectStudent,
 }) => {
-  const { currentUser, currentRole, canCreateExams, canEnterMarksForSubject, canBulkUploadExamMarks } = useAuth();
+  const { currentUser, currentRole, canCreateExams, canEnterMarksForSubject, canBulkUploadExamMarks, canAccessAdminSettings } = useAuth();
+  const isAdmin = canAccessAdminSettings();
   const [cloudExamTick, setCloudExamTick] = useState(0);
   const classes = useMemo(() => StorageService.getClasses(), [cloudExamTick]);
   const subjects = useMemo(() => StorageService.getSubjects(), [cloudExamTick]);
@@ -687,6 +688,19 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const handleConfirmImportExamMarks = () => {
     if (!importResult || !currentExam || importResult.recordsToSave.length === 0) return;
 
+    const existingKeys = new Set(
+      allMarks.map(
+        (m) => `${m.examinationId}::${m.studentId}::${String(m.subjectName || '').trim().toLowerCase()}`
+      )
+    );
+    let replacedCount = 0;
+    let addedCount = 0;
+    importResult.recordsToSave.forEach((rec) => {
+      const k = `${rec.examinationId}::${rec.studentId}::${String(rec.subjectName || '').trim().toLowerCase()}`;
+      if (existingKeys.has(k)) replacedCount += 1;
+      else addedCount += 1;
+    });
+
     StorageService.saveBulkMarks(importResult.recordsToSave);
     isDirtyRef.current = false;
     setAllMarks(StorageService.getMarks());
@@ -695,8 +709,14 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
     setImportResult(null);
     setImportFileName('');
     const scopeLabel = importResult.scopeSummary || `${selectedClass?.name} - Section ${selectedSectionId}`;
+    const breakdownText =
+      replacedCount > 0 && addedCount > 0
+        ? `${addedCount} new & ${replacedCount} replaced`
+        : replacedCount > 0
+        ? `${replacedCount} existing marks replaced with updated values`
+        : `${addedCount} new`;
     setSaveSuccessMsg(
-      `✓ Bulk imported ${importResult.recordsToSave.length} subject mark entries for ${importResult.validStudentsCount} students (${scopeLabel} • ${currentExam.name})!`
+      `✓ Bulk imported ${importResult.recordsToSave.length} subject mark entries (${breakdownText}) for ${importResult.validStudentsCount} students (${scopeLabel} • ${currentExam.name})!`
     );
     setTimeout(() => setSaveSuccessMsg(''), 6000);
   };
@@ -1052,12 +1072,12 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   const [pendingDeleteExam, setPendingDeleteExam] = useState<Examination | null>(null);
 
   const handleDeleteExam = (ex: Examination) => {
-    if (!canCreateExams()) return;
+    if (!isAdmin) return;
     setPendingDeleteExam(ex);
   };
 
   const handleConfirmDeleteExam = () => {
-    if (!pendingDeleteExam || !canCreateExams()) return;
+    if (!pendingDeleteExam || !isAdmin) return;
     StorageService.deleteExamination(pendingDeleteExam.id);
     setAllExams(StorageService.getExaminations());
     setAllMarks(StorageService.getMarks());
@@ -1175,7 +1195,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
   }, [allMarks, cleanClassIds, cleanExamTargetIds]);
 
   const handleConfirmCleanClassMarks = () => {
-    if (cleanClassIds.length === 0 || cleanMarksCountPreview === 0) return;
+    if (!isAdmin || cleanClassIds.length === 0 || cleanMarksCountPreview === 0) return;
     const removed = StorageService.clearMarksForClasses(cleanClassIds, cleanExamTargetIds);
     const updatedMarks = StorageService.getMarks();
     setAllMarks(updatedMarks);
@@ -1359,7 +1379,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                   <Upload className="w-4 h-4" />
                   <span>Bulk Import Marks (.xlsx)</span>
                 </button>
-                {(canCreateExams() || canBulkUploadExamMarks()) && (
+                {isAdmin && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1368,7 +1388,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                       setIsCleanMarksModalOpen(true);
                     }}
                     className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition-colors"
-                    title="Clean uploaded marks for one or multiple classes so you can re-upload freshly"
+                    title="Clean uploaded marks for one or multiple classes (Admin Only)"
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>Clean Class Marks</span>
@@ -3278,14 +3298,16 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
                             >
                               <Edit3 className="w-3.5 h-3.5 inline" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteExam(ex)}
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                              title="Delete Exam"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 inline" />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteExam(ex)}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                                title="Delete Exam (Admin Only)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 inline" />
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );
@@ -3812,7 +3834,7 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
       })()}
 
       <AdminPasswordConfirmModal
-        isOpen={Boolean(pendingDeleteExam)}
+        isOpen={isAdmin && Boolean(pendingDeleteExam)}
         title={`Delete Examination: ${pendingDeleteExam?.name || ''}?`}
         description={`You are about to remove "${pendingDeleteExam?.name || ''}" (${pendingDeleteExam?.category || ''}) from configured examinations.`}
         subNote="Student marks already entered for this exam will NOT be deleted and will stay safely preserved in student profiles."
@@ -3821,8 +3843,8 @@ export const ExaminationsManager: React.FC<{ onSelectStudent: (id: string) => vo
         onCancel={() => setPendingDeleteExam(null)}
       />
 
-      {/* Multi-Class Clean Uploaded Marks Modal */}
-      {isCleanMarksModalOpen && (
+      {/* Multi-Class Clean Uploaded Marks Modal (Admin Only) */}
+      {isAdmin && isCleanMarksModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
           <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200">
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-rose-50/70">

@@ -251,6 +251,7 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
   };
 
   const handleRowPhotoRemove = (student: Student) => {
+    if (!canManageUsers()) return;
     StorageService.updateStudent(student.id, { photoUrl: undefined });
     setStudents(StorageService.getStudents());
     setAttachedPhotoNames((prev) => {
@@ -288,13 +289,14 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
     }
   };
 
-  // Delete Single Student (opens in-app confirmation modal)
+  // Delete Single Student (Admin Only — opens in-app confirmation modal)
   const handleDeleteStudent = (id: string, name: string) => {
+    if (!canManageUsers()) return;
     setDeleteTarget({ mode: 'single', id, name });
   };
 
   const handleConfirmDeleteAction = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !canManageUsers()) return;
     setIsDeleting(true);
     try {
       if (deleteTarget.mode === 'single') {
@@ -616,11 +618,11 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
                                 className="hidden"
                               />
                             </label>
-                            {std.photoUrl && !uploadingPhotoIds[std.id] && (
+                            {canManageUsers() && std.photoUrl && !uploadingPhotoIds[std.id] && (
                               <button
                                 type="button"
                                 onClick={() => handleRowPhotoRemove(std)}
-                                title="Remove attached photo"
+                                title="Remove attached photo (Admin Only)"
                                 className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 transition-colors"
                               >
                                 <X className="w-3.5 h-3.5" />
@@ -910,7 +912,7 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
 
       {/* 2-Step Admin Password + Yes/No Confirmation Modal */}
       <AdminPasswordConfirmModal
-        isOpen={Boolean(deleteTarget)}
+        isOpen={canManageUsers() && Boolean(deleteTarget)}
         title={
           deleteTarget?.mode === 'all'
             ? `Delete All ${students.length} Student Profiles?`
